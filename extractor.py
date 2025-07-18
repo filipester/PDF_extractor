@@ -19,7 +19,7 @@ def parse_description(desc):
 def round_to_5(x):
     return int(5 * round(x / 5))
 
-# Aqui temos a"base"de dados com comprimentos de cortes para grampos
+# Aqui temos a base de dados com comprimentos de cortes para grampos
 cortes = pd.read_excel("cortes_grampo.xlsx")
 
 cortes[["Bitola", "Abertura", "Base", 'Mod.']] = cortes['Grampo'].str.split('x', expand=True)
@@ -59,17 +59,6 @@ ordem_prod = pd.DataFrame(data, columns=[
 
 ordem_prod.drop(columns='Seq.', inplace=True)
 
-print(ordem_prod.tail(15))
-# print(ordem_prod.info())
-# print(ordem_prod.head())
-
-# test_descriptions = ordem_prod["Descrição Reduzida"]
-# 
-# for desc in test_descriptions:
-#     result = parse_description(desc)
-#     print(f"Input: {desc}")
-#     print(f"Output: {result}\n")
-
 grampos = ordem_prod[ordem_prod['Descrição Reduzida'].str.contains('GRAMPO', case=False, na=False)] # Seleciona apenas os grampos
 
 grampos[["Bitola", "Abertura", "Comp.", "Mod."]] = grampos["Descrição Reduzida"].apply(parse_description)
@@ -81,16 +70,14 @@ grampos = grampos.merge(
 )
 grampos["Comp."] = pd.to_numeric(grampos["Comp."], errors="coerce")
 grampos["Base"] = pd.to_numeric(grampos["Base"], errors='coerce')
-grampos["Corte"] = grampos["mm"] + 2 * (grampos["Comp."] - grampos["Base"])
+grampos["Corte"] = grampos["mm"] + 2 * (grampos["Comp."] - grampos["Base"]) # Cálculo do comprimento de corte da matéria-prima 
 
 
-print(grampos.tail(15))
-grampos["Corte"] = grampos["Corte"].apply(round_to_5)
+grampos["Corte"] = grampos["Corte"].apply(round_to_5) # Arrendondar no caso de suspensor 226
 
 grampos.drop(columns=["Bitola", "Abertura", "Comp.", "Base", "Mod.", "mm"], inplace=True)
+
 print(grampos)
-# print(ordem_prod.info())
-# print(ordem_prod.tail())
 
 
 grampos.to_excel("OP_Extraida.xlsx", index=False, engine='openpyxl')
