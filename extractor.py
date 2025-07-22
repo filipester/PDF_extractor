@@ -28,14 +28,12 @@ cortes['mm'] = cortes['mm'].astype(int)
 cols = [col for col in cortes.columns if col != 'mm'] + ['mm']
 cortes = cortes[cols]
 
-# print(cortes)
+# Extraindo o PDF
 
-with pdfplumber.open("3474.pdf") as pdf:
+with pdfplumber.open("3594.pdf") as pdf:
     all_text = ""
     for page in pdf.pages:
         all_text = page.extract_text()
-
-# print(all_text)
 
 lines = all_text.split('\n')
 
@@ -59,7 +57,7 @@ ordem_prod = pd.DataFrame(data, columns=[
 
 ordem_prod.drop(columns='Seq.', inplace=True)
 
-grampos = ordem_prod[ordem_prod['Descrição Reduzida'].str.contains('GRAMPO', case=False, na=False)] # Seleciona apenas os grampos
+grampos = ordem_prod[ordem_prod['Descrição Reduzida'].str.contains('GRAMPO', case=False, na=False)].copy() # Seleciona apenas os grampos
 
 grampos[["Bitola", "Abertura", "Comp.", "Mod."]] = grampos["Descrição Reduzida"].apply(parse_description)
 
@@ -80,4 +78,4 @@ grampos.drop(columns=["Bitola", "Abertura", "Comp.", "Base", "Mod.", "mm"], inpl
 print(grampos)
 
 
-grampos.to_excel("OP_Extraida.xlsx", index=False, engine='openpyxl')
+# grampos.to_excel("OP_Extraida.xlsx", index=False, engine='openpyxl')
