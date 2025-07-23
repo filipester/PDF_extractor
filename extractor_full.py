@@ -1,6 +1,10 @@
 import pdfplumber
 import re
 import pandas as pd
+from datetime import datetime
+from openpyxl import Workbook
+from openpyxl.styles import Alignment
+from openpyxl.utils.dataframe import dataframe_to_rows
 
 # Função para separar a descrição em valores fáceis de comparar
 def parse_description(desc):
@@ -27,14 +31,14 @@ def parse_description(desc):
 def round_to_5(x):
     return int(5 * round(x / 5))
 
-# Materiais dictionary
+# Dicionário de materiais
 materiais = {
     "M 30": None, "M 27": None, "M 24": None, "7/8\"": None, "M 22": None,
     "M 20": None, "3/4\"": None, "M 18": None, "5/8\"": None, "9/16\"": None,
     "1/2\"": None
 }
 
-# Aqui temos a base de dados com comprimentos de cortes para grampos
+# Base de dados com comprimentos de cortes para grampos
 cortes = pd.read_excel("cortes_grampo.xlsx")
 cortes[["Bitola", "Abertura", "Base", "Mod."]] = cortes['Grampo'].str.split('x', expand=True)
 cortes.drop(columns='Grampo', inplace=True)
@@ -43,42 +47,48 @@ cols = [col for col in cortes.columns if col != 'mm'] + ['mm']
 cortes = cortes[cols]
 
 # Extraindo o PDF
-with pdfplumber.open("3645.pdf") as pdf:
+with pdfplumber.open("3594.pdf") as pdf:
     all_text = ""
     for page in pdf.pages:
         all_text += page.extract_text() + "\n"
 
 lines = all_text.split('\n')
 
-# Regex pattern to capture table rows
-pattern1 = r'^(\d+)\s+(\d+)\s+(\d+)\s+(.*?)\s+(\d{1,3}(?:,\d{1,4})?)$'  # First pattern (3594.pdf)
-pattern2 = r'^(\d+)\s+(\d+)\s+(GRAMPO.*?)\s+(PC)\s+(\d{1,3}(?:,\d{1,4})?)(?:\s+.*)?$'  # Second pattern (3631.pdf)
+# Padrão regex para orçamento e romaneio
+pad_romaneio = r'^\d+\s+\d+\s+(\d+)\s+(.*?)\s+(\d{1,3}(?:,\d{1,4})?)$'
+pad_orcamento = r'^\d+\s+(\d+)\s+(GRAMPO.*?)\s+PC\s+(\d{1,3}(?:,\d{1,4})?)(?:\s+.*)?$'
+
+# Extract client info and pedido
+client_name = None
+pedido = None
+
+# First pass: extract client info and pedido
+for line in lines:
+    if match := re.search(r'Cliente:\s*(.+?)(?:\s*\(\d+\)|$)', line):
+        client_name = match.group(1).strip()
+    if match := re.search(pad_romaneio, line):
+        pedido = line.split()[0]  # Pedido from first column
+    elif match := re.search(pad_orcamento, line):
+        pedido = line.split()[0]  # Item from first column
 
 data = []
 
 for line in lines:
-    match1 = re.search(pattern1, line)
-    match2 = re.search(pattern2, line)
-    
-    if match1:
-        item = match1.group(1)  # Pedido
-        seq = match1.group(2)   # Seq. (will be dropped)
-        produto = match1.group(3)  # Produto
-        descricao = match1.group(4).strip()  # Descrição Reduzida
-        quantidade = match1.group(5).replace(',', '.')  # Qtd.
-        data.append([item, produto, descricao, None, float(quantidade)])  # Un. is None
-    elif match2:
-        item = match2.group(1)  # Item
-        produto = match2.group(2)  # Produto
-        descricao = match2.group(3).strip()  # Descrição
-        un = match2.group(4)  # Un.
-        quantidade = match2.group(5).replace(',', '.')  # Qtd.
-        data.append([item, produto, descricao, un, float(quantidade)])
+    if match := re.search(pad_romaneio, line):
+        produto = match.group(1)  # Produto
+        descricao = match.group(2).strip()  # Descrição Reduzida
+        quantidade = match.group(3).replace(',', '.')  # Qtd.
+        data.append([produto, descricao, float(quantidade)])
+    elif match := re.search(pad_orcamento, line):
+        produto = match.group(1)  # Produto
+        descricao = match.group(2).strip()  # Descrição
+        quantidade = match.group(3).replace(',', '.')  # Qtd.
+        data.append([produto, descricao, float(quantidade)])
     else:
         print(f"Line did not match any pattern: '{line}'")
 
 # Create DataFrame
-ordem_prod = pd.DataFrame(data, columns=["Item", "Produto", "Descrição", "Un.", "Qtd."])
+ordem_prod = pd.DataFrame(data, columns=["Produto", "Descrição", "Qtd."])
 
 print("ordem_prod DataFrame:")
 print(ordem_prod)
@@ -110,12 +120,42 @@ grampos["Corte"] = grampos["mm"] + 2 * (grampos["Comp."] - grampos["Base"])
 grampos["Corte"] = grampos["Corte"].apply(round_to_5)
 
 # Select output columns with Mat. after Produto
-output_columns = ["Item", "Produto", "Mat.", "Descrição", "Qtd.", "Corte"]
+output_columns = ["Produto", "Mat.", "Descrição", "Qtd.", "Corte", "Bitola", "Abertura", "Mod."]
 grampos = grampos[output_columns]  # Reorder columns explicitly
+
+# Group by Bitola and Abertura
+grouped = grampos.groupby(['Bitola', 'Abertura', 'Mod.'])
+
+
 
 print("\nFinal grampos DataFrame:")
 print(grampos)
 
-# Export to Excel
-grampos.to_excel("OP_Extraida.xlsx", index=False, engine='openpyxl')
+# Create Excel file with header and grouped data
+wb = Workbook()
+ws = wb.active
+ws.title = "OP_Extraida"
+
+# Write header
+current_date = datetime.now().strftime("%d/%m/%y")
+ws.append([current_date, "Cliente:", f"{client_name or 'Unknown'}", "Pedido:", pedido or "Unknown"])
+ws.append([])  # Empty row
+
+# Write grouped data
+for (bitola, abertura, mod), group in grouped:
+    ws.append(["", "", f"{bitola} X {abertura} X {mod}"])
+    for row in dataframe_to_rows(group[["Produto", "Mat.", "Descrição", "Qtd.", "Corte"]], index=False, header=True):
+        ws.append(row)
+    ws.append([])  # Empty row between groups
+
+    # Center justify Mat., Qtd., and Corte columns
+col_indices = {"Mat.": 2, "Qtd.": 4, "Corte": 5}  # 1-based indices: B (2), D (4), E (5)
+center_alignment = Alignment(horizontal="center")
+for col_name, col_idx in col_indices.items():
+    for row in ws.iter_rows(min_row=1, max_row=ws.max_row, min_col=col_idx, max_col=col_idx):
+        for cell in row:
+            cell.alignment = center_alignment
+
+# Save Excel file
+wb.save("OP_Extraida.xlsx")
 print("Data saved to OP_Extraida.xlsx")
