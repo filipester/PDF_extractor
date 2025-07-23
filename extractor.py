@@ -1,87 +1,164 @@
-# Projeto para extrair dados de PDFs
+# Versão do código funcionando para Romaneios
+
 
 import pdfplumber
 import re
 import pandas as pd
+from datetime import datetime
+from openpyxl import Workbook
+from openpyxl.styles import Alignment
+from openpyxl.utils.dataframe import dataframe_to_rows
 
 # Função para separar a descrição em valores fáceis de comparar
 def parse_description(desc):
-    match = re.search(r'(M\s?\d+|\d+/\d+"?)\s*[xX]\s*(\d+)\s*[xX]\s*(\d+)\s*([A-Z])', desc)
-    if match:
-        bitola = match.group(1)
-        abertura = match.group(2)
-        comp = match.group(3)
-        mod = match.group(4)
-        return pd.Series([bitola, abertura, comp, mod])
-    return pd.Series([None, None, None, None])
+    pattern = r'(M\s?\d+|\d+/\d+"?)\s*[xX]\s*(\d+)\s*[xX]\s*(\d+)\s*([A-Z])'
+    try:
+        if pd.isna(desc) or not isinstance(desc, str) or not desc.strip():
+            print(f"Invalid description: '{desc}'")
+            return pd.Series([None, None, None, None])
+        match = re.search(pattern, desc)
+        if match:
+            bitola = match.group(1)
+            abertura = match.group(2)
+            comp = match.group(3)
+            mod = match.group(4)
+            return pd.Series([bitola, abertura, comp, mod])
+        else:
+            print(f"Failed to parse description: '{desc}'")
+            return pd.Series([None, None, None, None])
+    except Exception as e:
+        print(f"Error parsing description '{desc}': {e}")
+        return pd.Series([None, None, None, None])
 
 # Função para arredondar os comprimentos do suspensor 226
 def round_to_5(x):
     return int(5 * round(x / 5))
 
-# Aqui temos a base de dados com comprimentos de cortes para grampos
-cortes = pd.read_excel("cortes_grampo.xlsx")
+# Dicionário de materiais
+materiais = {
+    "M 30": 30, "M 27": 27, "M 24": 22.65, "7/8\"": 21, "M 22": 20.30,
+    "M 20": 18.31, "3/4\"": 17.97, "M 18": 17, "5/8\"": 15, "9/16\"": 13.30,
+    "1/2\"": 11.84
+}
 
-cortes[["Bitola", "Abertura", "Base", 'Mod.']] = cortes['Grampo'].str.split('x', expand=True)
+# Base de dados com comprimentos de cortes para grampos
+cortes = pd.read_excel("cortes_grampo.xlsx")
+cortes[["Bitola", "Abertura", "Base", "Mod."]] = cortes['Grampo'].str.split('x', expand=True)
 cortes.drop(columns='Grampo', inplace=True)
 cortes['mm'] = cortes['mm'].astype(int)
 cols = [col for col in cortes.columns if col != 'mm'] + ['mm']
 cortes = cortes[cols]
 
 # Extraindo o PDF
-
 with pdfplumber.open("3594.pdf") as pdf:
     all_text = ""
     for page in pdf.pages:
-        all_text = page.extract_text()
+        all_text += page.extract_text() + "\n"
 
 lines = all_text.split('\n')
 
-pattern = r'^(\d+)\s+(\d+)\s+(\d+)\s+(.*?)\s+(\d{1,3}(?:,\d{1,4})?)$'
+# Padrão regex para orçamento e romaneio
+pad_romaneio = r'^\d+\s+\d+\s+(\d+)\s+(.*?)\s+(\d{1,3}(?:,\d{1,4})?)$'
+pad_orcamento = r'^\d+\s+(\d+)\s+(GRAMPO.*?)\s+PC\s+(\d{1,3}(?:,\d{1,4})?)(?:\s+.*)?$'
+
+# Extract client info and pedido
+client_name = None
+pedido = None
+
+# First pass: extract client info and pedido
+for line in lines:
+    if match := re.search(r'Cliente:\s*(.+?)(?:\s*\(\d+\)|$)', line):
+        client_name = match.group(1).strip()
+    if match := re.search(pad_romaneio, line):
+        pedido = line.split()[0]  # Pedido from first column
+    elif match := re.search(pad_orcamento, line):
+        pedido = line.split()[0]  # Item from first column
 
 data = []
 
 for line in lines:
-    match = re.search(pattern, line)
-    if match:
-        order = match.group(1)
-        seq = match.group(2)
-        part_code = match.group(3)
-        description = match.group(4).strip()
-        quantity = match.group(5).replace(',', '.')  # Convert to dot for float
-        data.append([order, seq, part_code, description, float(quantity)])
+    if match := re.search(pad_romaneio, line):
+        produto = match.group(1)  # Produto
+        descricao = match.group(2).strip()  # Descrição Reduzida
+        quantidade = match.group(3).replace(',', '.')  # Qtd.
+        data.append([produto, descricao, float(quantidade)])
+    elif match := re.search(pad_orcamento, line):
+        produto = match.group(1)  # Produto
+        descricao = match.group(2).strip()  # Descrição
+        quantidade = match.group(3).replace(',', '.')  # Qtd.
+        data.append([produto, descricao, float(quantidade)])
+    else:
+        print(f"Line did not match any pattern: '{line}'")
 
-ordem_prod = pd.DataFrame(data, columns=[
-    "Pedido", "Seq.", "Produto", "Descrição Reduzida", "Qtd."
-])
+# Create DataFrame
+ordem_prod = pd.DataFrame(data, columns=["Produto", "Descrição", "Qtd."])
 
-materiais = {"M 30": 30, "M 27": 27, "M 24": 22.65, '7/8"': 21, "M 22": 20.30, "M 20": 18.31, '3/4"': 17.97, "M 18": 17, '5/8"': 15, '9/16"': 13.30, '1/2"': 11.84}
+print("ordem_prod DataFrame:")
+print(ordem_prod)
 
-ordem_prod.drop(columns='Seq.', inplace=True)
+# Filter GRAMPO parts
+grampos = ordem_prod[ordem_prod['Descrição'].str.contains('GRAMPO', case=False, na=False)].copy()
 
-grampos = ordem_prod[ordem_prod['Descrição Reduzida'].str.contains('GRAMPO', case=False, na=False)].copy() # Seleciona apenas os grampos
-
-grampos[["Bitola", "Abertura", "Comp.", "Mod."]] = grampos["Descrição Reduzida"].apply(parse_description)
+# Parse Descrição
+grampos[['Bitola', 'Abertura', 'Comp.', 'Mod.']] = grampos['Descrição'].apply(parse_description)
 
 # Add Mat. column based on Bitola
 grampos['Mat.'] = grampos['Bitola'].map(materiais)
 
-
+# Merge with cortes
 grampos = grampos.merge(
     cortes[["Bitola", "Abertura", "Base", "Mod.", "mm"]],
     on=["Bitola", "Abertura", "Mod."],
     how="left"
 )
+
+# Convert columns to numeric
 grampos["Comp."] = pd.to_numeric(grampos["Comp."], errors="coerce")
 grampos["Base"] = pd.to_numeric(grampos["Base"], errors='coerce')
-grampos["Corte"] = grampos["mm"] + 2 * (grampos["Comp."] - grampos["Base"]) # Cálculo do comprimento de corte da matéria-prima 
+
+# Calculate Corte
+grampos["Corte"] = grampos["mm"] + 2 * (grampos["Comp."] - grampos["Base"])
+
+# Round Corte
+grampos["Corte"] = grampos["Corte"].apply(round_to_5)
+
+# Select output columns with Mat. after Produto
+output_columns = ["Produto", "Mat.", "Descrição", "Qtd.", "Corte", "Bitola", "Abertura", "Mod."]
+grampos = grampos[output_columns]  # Reorder columns explicitly
+
+# Group by Bitola and Abertura
+grouped = grampos.groupby(['Bitola', 'Abertura', 'Mod.'])
 
 
-grampos["Corte"] = grampos["Corte"].apply(round_to_5) # Arrendondar no caso de suspensor 226
 
-grampos.drop(columns=["Abertura", "Comp.", "Base", "Mod.", "mm"], inplace=True)
-
+print("\nFinal grampos DataFrame:")
 print(grampos)
 
+# Create Excel file with header and grouped data
+wb = Workbook()
+ws = wb.active
+ws.title = "OP_Extraida"
 
-# grampos.to_excel("OP_Extraida.xlsx", index=False, engine='openpyxl')
+# Write header
+current_date = datetime.now().strftime("%d/%m/%y")
+ws.append([current_date, "Cliente:", f"{client_name or 'Unknown'}", "Pedido:", pedido or "Unknown"])
+ws.append([])  # Empty row
+
+# Write grouped data
+for (bitola, abertura, mod), group in grouped:
+    ws.append(["", "", f"{bitola} X {abertura} X {mod}"])
+    for row in dataframe_to_rows(group[["Produto", "Mat.", "Descrição", "Qtd.", "Corte"]], index=False, header=True):
+        ws.append(row)
+    ws.append([])  # Empty row between groups
+
+    # Center justify Mat., Qtd., and Corte columns
+col_indices = {"Mat.": 2, "Qtd.": 4, "Corte": 5}  # 1-based indices: B (2), D (4), E (5)
+center_alignment = Alignment(horizontal="center")
+for col_name, col_idx in col_indices.items():
+    for row in ws.iter_rows(min_row=1, max_row=ws.max_row, min_col=col_idx, max_col=col_idx):
+        for cell in row:
+            cell.alignment = center_alignment
+
+# Save Excel file
+wb.save("OP_Extraida.xlsx")
+print("Data saved to OP_Extraida.xlsx")
