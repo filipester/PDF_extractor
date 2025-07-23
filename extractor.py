@@ -73,7 +73,7 @@ grampos["Corte"] = grampos["mm"] + 2 * (grampos["Comp."] - grampos["Base"]) # CÃ
 
 grampos["Corte"] = grampos["Corte"].apply(round_to_5) # Arrendondar no caso de suspensor 226
 
-grampos.drop(columns=["Bitola", "Abertura", "Comp.", "Base", "Mod.", "mm"], inplace=True)
+grampos.drop(columns=["Abertura", "Comp.", "Base", "Mod.", "mm"], inplace=True)
 
 print(grampos)
 
