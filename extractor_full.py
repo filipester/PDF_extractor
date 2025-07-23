@@ -3,12 +3,12 @@ import re
 import pandas as pd
 from datetime import datetime
 from openpyxl import Workbook
-from openpyxl.styles import Alignment
+from openpyxl.styles import Alignment, Font
 from openpyxl.utils.dataframe import dataframe_to_rows
 
 # Função para separar a descrição em valores fáceis de comparar
 def parse_description(desc):
-    pattern = r'(M\s?\d+|\d+/\d+"?)\s*[xX]\s*(\d+)\s*[xX]\s*(\d+)\s*([A-Z])'
+    pattern = r'(M\s?\d+|\d+/\d+"?)\s*[xX]\s*(\d+)\s*[xX]\s*(\d+)\s*([A-Z]{1,2})'
     try:
         if pd.isna(desc) or not isinstance(desc, str) or not desc.strip():
             print(f"Invalid description: '{desc}'")
@@ -47,7 +47,7 @@ cols = [col for col in cortes.columns if col != 'mm'] + ['mm']
 cortes = cortes[cols]
 
 # Extraindo o PDF
-with pdfplumber.open("3594.pdf") as pdf:
+with pdfplumber.open("3573.pdf") as pdf:
     all_text = ""
     for page in pdf.pages:
         all_text += page.extract_text() + "\n"
@@ -131,6 +131,9 @@ grouped = grampos.groupby(['Bitola', 'Abertura', 'Mod.'])
 print("\nFinal grampos DataFrame:")
 print(grampos)
 
+# Define bold font
+bold_font = Font(bold=True)
+
 # Create Excel file with header and grouped data
 wb = Workbook()
 ws = wb.active
@@ -138,14 +141,21 @@ ws.title = "OP_Extraida"
 
 # Write header
 current_date = datetime.now().strftime("%d/%m/%y")
-ws.append([current_date, "Cliente:", f"{client_name or 'Unknown'}", "Pedido:", pedido or "Unknown"])
+ws.append([current_date, "Cliente:", client_name or "Unknown", "Pedido:", pedido or "Unknown"])
+for cell in ws[1]:  # Apply bold to header row
+    cell.font = bold_font
 ws.append([])  # Empty row
+
 
 # Write grouped data
 for (bitola, abertura, mod), group in grouped:
     ws.append(["", "", f"{bitola} X {abertura} X {mod}"])
-    for row in dataframe_to_rows(group[["Produto", "Mat.", "Descrição", "Qtd.", "Corte"]], index=False, header=True):
+    ws[ws.max_row][2].font = bold_font  # Apply bold to group header
+    for i, row in enumerate(dataframe_to_rows(group[["Produto", "Mat.", "Descrição", "Qtd.", "Corte"]], index=False, header=True)):
         ws.append(row)
+        if i == 0:  # Apply bold to column headers (first row of group)
+            for cell in ws[ws.max_row]:
+                cell.font = bold_font
     ws.append([])  # Empty row between groups
 
     # Center justify Mat., Qtd., and Corte columns
@@ -155,6 +165,13 @@ for col_name, col_idx in col_indices.items():
     for row in ws.iter_rows(min_row=1, max_row=ws.max_row, min_col=col_idx, max_col=col_idx):
         for cell in row:
             cell.alignment = center_alignment
+
+# Set column widths
+ws.column_dimensions['A'].width = 12  # PROD.
+ws.column_dimensions['B'].width = 8   # MAT.
+ws.column_dimensions['C'].width = 40  # DESCRIÇÃO
+ws.column_dimensions['D'].width = 8   # QTD.
+ws.column_dimensions['E'].width = 8   # CORTE
 
 # Save Excel file
 wb.save("OP_Extraida.xlsx")
