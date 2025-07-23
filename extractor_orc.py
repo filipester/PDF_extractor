@@ -1,0 +1,104 @@
+import pdfplumber
+import re
+import pandas as pd
+
+# Função para separar a descrição em valores fáceis de comparar
+def parse_description(desc):
+    pattern = r'(M\s?\d+|\d+/\d+"?)\s*[xX]\s*(\d+)\s*[xX]\s*(\d+)\s*([A-Z])'
+    try:
+        if pd.isna(desc) or not isinstance(desc, str) or not desc.strip():
+            print(f"Invalid description: '{desc}'")
+            return pd.Series([None, None, None, None])
+        match = re.search(pattern, desc)
+        if match:
+            bitola = match.group(1)
+            abertura = match.group(2)
+            comp = match.group(3)
+            mod = match.group(4)
+            return pd.Series([bitola, abertura, comp, mod])
+        else:
+            print(f"Failed to parse description: '{desc}'")
+            return pd.Series([None, None, None, None])
+    except Exception as e:
+        print(f"Error parsing description '{desc}': {e}")
+        return pd.Series([None, None, None, None])
+
+# Função para arredondar os comprimentos do suspensor 226
+def round_to_5(x):
+    return int(5 * round(x / 5))
+
+# Aqui temos a base de dados com comprimentos de cortes para grampos
+cortes = pd.read_excel("cortes_grampo.xlsx")
+cortes[["Bitola", "Abertura", "Base", 'Mod.']] = cortes['Grampo'].str.split('x', expand=True)
+cortes.drop(columns='Grampo', inplace=True)
+cortes['mm'] = cortes['mm'].astype(int)
+cols = [col for col in cortes.columns if col != 'mm'] + ['mm']
+cortes = cortes[cols]
+
+# Extraindo o PDF
+with pdfplumber.open("3631.pdf") as pdf:
+    all_text = ""
+    for page in pdf.pages:
+        all_text += page.extract_text() + "\n"
+
+lines = all_text.split('\n')
+
+# Updated regex pattern to correctly capture columns
+pattern = r'^(\d+)\s+(\d+)\s+(GRAMPO.*?)\s+(PC)\s+(\d{1,3}(?:,\d{1,4})?)(?:\s+.*)?$'
+
+data = []
+
+for line in lines:
+    match = re.search(pattern, line)
+    if match:
+        item = match.group(1)  # Item
+        produto = match.group(2)  # Produto
+        descricao = match.group(3).strip()  # Descrição
+        un = match.group(4)  # Un.
+        quantidade = match.group(5).replace(',', '.')  # Quantidade
+        data.append([item, produto, descricao, un, float(quantidade)])
+
+# Corrected DataFrame column names
+ordem_prod = pd.DataFrame(data, columns=["Item", "Produto", "Descrição", "Un.", "Qtd."])
+
+print("ordem_prod DataFrame:")
+print(ordem_prod)
+
+# Filter GRAMPO parts and create a copy
+grampos = ordem_prod[ordem_prod['Descrição'].str.contains('GRAMPO', case=False, na=False)].copy()
+
+# Apply parse_description
+grampos[['Bitola', 'Abertura', 'Comp.', 'Mod.']] = grampos['Descrição'].apply(parse_description)
+
+# Check for parsing issues
+if grampos[['Bitola', 'Abertura', 'Comp.', 'Mod.']].isna().any().any():
+    print("Warning: Some descriptions failed to parse. Check the output for details.")
+
+grampos = grampos.merge(
+    cortes[["Bitola", "Abertura", "Base", "Mod.", "mm"]],
+    on=["Bitola", "Abertura", "Mod."],
+    how="left"
+)
+
+# Convert columns to numeric
+grampos["Comp."] = pd.to_numeric(grampos["Comp."], errors="coerce")
+grampos["Base"] = pd.to_numeric(grampos["Base"], errors='coerce')
+
+# Calculate Corte
+grampos["Corte"] = grampos["mm"] + 2 * (grampos["Comp."] - grampos["Base"])
+
+# Round Corte for suspensor 226
+grampos["Corte"] = grampos["Corte"].apply(round_to_5)
+
+# Select output columns
+output_columns = ["Item", "Produto", "Descrição", "Qtd.", "Corte"]
+
+# Drop temporary columns
+grampos.drop(columns=["Bitola", "Abertura", "Comp.", "Base", "Mod.", "mm", "Un."], inplace=True, errors='ignore')
+
+print("\nFinal grampos DataFrame:")
+print(grampos)
+
+# Export to Excel
+grampos.to_excel("OP_Extraida.xlsx", index=False, engine='openpyxl')
+print("Data saved to OP_Extraida.xlsx")
