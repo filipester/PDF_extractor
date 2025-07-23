@@ -43,7 +43,7 @@ cols = [col for col in cortes.columns if col != 'mm'] + ['mm']
 cortes = cortes[cols]
 
 # Extraindo o PDF
-with pdfplumber.open("3631.pdf") as pdf:
+with pdfplumber.open("3645.pdf") as pdf:
     all_text = ""
     for page in pdf.pages:
         all_text += page.extract_text() + "\n"
@@ -51,19 +51,31 @@ with pdfplumber.open("3631.pdf") as pdf:
 lines = all_text.split('\n')
 
 # Regex pattern to capture table rows
-pattern = r'^(\d+)\s+(\d+)\s+(GRAMPO.*?)\s+(PC)\s+(\d{1,3}(?:,\d{1,4})?)(?:\s+.*)?$'
+pattern1 = r'^(\d+)\s+(\d+)\s+(\d+)\s+(.*?)\s+(\d{1,3}(?:,\d{1,4})?)$'  # First pattern (3594.pdf)
+pattern2 = r'^(\d+)\s+(\d+)\s+(GRAMPO.*?)\s+(PC)\s+(\d{1,3}(?:,\d{1,4})?)(?:\s+.*)?$'  # Second pattern (3631.pdf)
 
 data = []
 
 for line in lines:
-    match = re.search(pattern, line)
-    if match:
-        item = match.group(1)
-        produto = match.group(2)
-        descricao = match.group(3).strip()
-        un = match.group(4)
-        quantidade = match.group(5).replace(',', '.')
+    match1 = re.search(pattern1, line)
+    match2 = re.search(pattern2, line)
+    
+    if match1:
+        item = match1.group(1)  # Pedido
+        seq = match1.group(2)   # Seq. (will be dropped)
+        produto = match1.group(3)  # Produto
+        descricao = match1.group(4).strip()  # Descrição Reduzida
+        quantidade = match1.group(5).replace(',', '.')  # Qtd.
+        data.append([item, produto, descricao, None, float(quantidade)])  # Un. is None
+    elif match2:
+        item = match2.group(1)  # Item
+        produto = match2.group(2)  # Produto
+        descricao = match2.group(3).strip()  # Descrição
+        un = match2.group(4)  # Un.
+        quantidade = match2.group(5).replace(',', '.')  # Qtd.
         data.append([item, produto, descricao, un, float(quantidade)])
+    else:
+        print(f"Line did not match any pattern: '{line}'")
 
 # Create DataFrame
 ordem_prod = pd.DataFrame(data, columns=["Item", "Produto", "Descrição", "Un.", "Qtd."])
