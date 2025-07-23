@@ -55,11 +55,17 @@ ordem_prod = pd.DataFrame(data, columns=[
     "Pedido", "Seq.", "Produto", "Descrição Reduzida", "Qtd."
 ])
 
+materiais = {"M 30": 30, "M 27": 27, "M 24": 22.65, '7/8"': 21, "M 22": 20.30, "M 20": 18.31, '3/4"': 17.97, "M 18": 17, '5/8"': 15, '9/16"': 13.30, '1/2"': 11.84}
+
 ordem_prod.drop(columns='Seq.', inplace=True)
 
 grampos = ordem_prod[ordem_prod['Descrição Reduzida'].str.contains('GRAMPO', case=False, na=False)].copy() # Seleciona apenas os grampos
 
 grampos[["Bitola", "Abertura", "Comp.", "Mod."]] = grampos["Descrição Reduzida"].apply(parse_description)
+
+# Add Mat. column based on Bitola
+grampos['Mat.'] = grampos['Bitola'].map(materiais)
+
 
 grampos = grampos.merge(
     cortes[["Bitola", "Abertura", "Base", "Mod.", "mm"]],

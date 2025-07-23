@@ -54,6 +54,9 @@ lines = all_text.split('\n')
 pattern1 = r'^(\d+)\s+(\d+)\s+(\d+)\s+(.*?)\s+(\d{1,3}(?:,\d{1,4})?)$'  # First pattern (3594.pdf)
 pattern2 = r'^(\d+)\s+(\d+)\s+(GRAMPO.*?)\s+(PC)\s+(\d{1,3}(?:,\d{1,4})?)(?:\s+.*)?$'  # Second pattern (3631.pdf)
 
+pattern1 = r'^(\d+)\s+(\d+)\s+(\d+)\s+(.*?)\s+(\d{1,3}(?:,\d{1,4})?)$'  # 3594.pdf
+pattern2 = r'^(\d+)\s+(\d+)\s+(GRAMPO.*?)\s+(PC)\s+(\d{1,3}(?:,\d{1,4})?)(?:\s+.*)?$'  # 3631.pdf
+
 data = []
 
 for line in lines:
