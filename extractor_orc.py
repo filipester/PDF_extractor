@@ -27,53 +27,72 @@ def parse_description(desc):
 def round_to_5(x):
     return int(5 * round(x / 5))
 
+# Materiais dictionary
+materiais = {
+    "M 30": 30, "M 27": 27, "M 24": 22.65, "7/8\"": 21, "M 22": 20.30,
+    "M 20": 18.31, "3/4\"": 17.97, "M 18": 17, "5/8\"": 15, "9/16\"": 13.30,
+    "1/2\"": 11.84
+}
+
 # Aqui temos a base de dados com comprimentos de cortes para grampos
 cortes = pd.read_excel("cortes_grampo.xlsx")
-cortes[["Bitola", "Abertura", "Base", 'Mod.']] = cortes['Grampo'].str.split('x', expand=True)
+cortes[["Bitola", "Abertura", "Base", "Mod."]] = cortes['Grampo'].str.split('x', expand=True)
 cortes.drop(columns='Grampo', inplace=True)
 cortes['mm'] = cortes['mm'].astype(int)
 cols = [col for col in cortes.columns if col != 'mm'] + ['mm']
 cortes = cortes[cols]
 
 # Extraindo o PDF
-with pdfplumber.open("3631.pdf") as pdf:
+with pdfplumber.open("3645.pdf") as pdf:
     all_text = ""
     for page in pdf.pages:
         all_text += page.extract_text() + "\n"
 
 lines = all_text.split('\n')
 
-# Updated regex pattern to correctly capture columns
-pattern = r'^(\d+)\s+(\d+)\s+(GRAMPO.*?)\s+(PC)\s+(\d{1,3}(?:,\d{1,4})?)(?:\s+.*)?$'
+# Regex pattern to capture table rows
+pattern1 = r'^(\d+)\s+(\d+)\s+(\d+)\s+(.*?)\s+(\d{1,3}(?:,\d{1,4})?)$'  # First pattern (3594.pdf)
+pattern2 = r'^(\d+)\s+(\d+)\s+(GRAMPO.*?)\s+(PC)\s+(\d{1,3}(?:,\d{1,4})?)(?:\s+.*)?$'  # Second pattern (3631.pdf)
 
 data = []
 
 for line in lines:
-    match = re.search(pattern, line)
-    if match:
-        item = match.group(1)  # Item
-        produto = match.group(2)  # Produto
-        descricao = match.group(3).strip()  # Descrição
-        un = match.group(4)  # Un.
-        quantidade = match.group(5).replace(',', '.')  # Quantidade
+    match1 = re.search(pattern1, line)
+    match2 = re.search(pattern2, line)
+    
+    if match1:
+        item = match1.group(1)  # Pedido
+        seq = match1.group(2)   # Seq. (will be dropped)
+        produto = match1.group(3)  # Produto
+        descricao = match1.group(4).strip()  # Descrição Reduzida
+        quantidade = match1.group(5).replace(',', '.')  # Qtd.
+        data.append([item, produto, descricao, None, float(quantidade)])  # Un. is None
+    elif match2:
+        item = match2.group(1)  # Item
+        produto = match2.group(2)  # Produto
+        descricao = match2.group(3).strip()  # Descrição
+        un = match2.group(4)  # Un.
+        quantidade = match2.group(5).replace(',', '.')  # Qtd.
         data.append([item, produto, descricao, un, float(quantidade)])
+    else:
+        print(f"Line did not match any pattern: '{line}'")
 
-# Corrected DataFrame column names
+# Create DataFrame
 ordem_prod = pd.DataFrame(data, columns=["Item", "Produto", "Descrição", "Un.", "Qtd."])
 
 print("ordem_prod DataFrame:")
 print(ordem_prod)
 
-# Filter GRAMPO parts and create a copy
+# Filter GRAMPO parts
 grampos = ordem_prod[ordem_prod['Descrição'].str.contains('GRAMPO', case=False, na=False)].copy()
 
-# Apply parse_description
+# Parse Descrição
 grampos[['Bitola', 'Abertura', 'Comp.', 'Mod.']] = grampos['Descrição'].apply(parse_description)
 
-# Check for parsing issues
-if grampos[['Bitola', 'Abertura', 'Comp.', 'Mod.']].isna().any().any():
-    print("Warning: Some descriptions failed to parse. Check the output for details.")
+# Add Mat. column based on Bitola
+grampos['Mat.'] = grampos['Bitola'].map(materiais)
 
+# Merge with cortes
 grampos = grampos.merge(
     cortes[["Bitola", "Abertura", "Base", "Mod.", "mm"]],
     on=["Bitola", "Abertura", "Mod."],
@@ -87,14 +106,12 @@ grampos["Base"] = pd.to_numeric(grampos["Base"], errors='coerce')
 # Calculate Corte
 grampos["Corte"] = grampos["mm"] + 2 * (grampos["Comp."] - grampos["Base"])
 
-# Round Corte for suspensor 226
+# Round Corte
 grampos["Corte"] = grampos["Corte"].apply(round_to_5)
 
-# Select output columns
-output_columns = ["Item", "Produto", "Descrição", "Qtd.", "Corte"]
-
-# Drop temporary columns
-grampos.drop(columns=["Bitola", "Abertura", "Comp.", "Base", "Mod.", "mm", "Un."], inplace=True, errors='ignore')
+# Select output columns with Mat. after Produto
+output_columns = ["Item", "Produto", "Mat.", "Descrição", "Qtd.", "Corte"]
+grampos = grampos[output_columns]  # Reorder columns explicitly
 
 print("\nFinal grampos DataFrame:")
 print(grampos)
