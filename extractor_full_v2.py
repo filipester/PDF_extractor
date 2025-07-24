@@ -45,7 +45,7 @@ materiais  = {
 }
 
 # Extraindo o PDF
-with pdfplumber.open("3474.pdf") as pdf:
+with pdfplumber.open("3573.pdf") as pdf:
     all_text = ""
     lines_by_page = []
     for page_num, page in enumerate(pdf.pages, 1):
@@ -66,16 +66,21 @@ pedido_values = set()
 for line in lines:
     if match := re.search(r'Cliente:\s*(.+?)(?:\s*\(\d+\)|$)', line):
         client_name = match.group(1).strip()
-    if match := re.search(pad_romaneio, line):
+    if match := re.search(r'(?i)pedido\s*nº:\s*(\d+)\s*data:', line, re.IGNORECASE):
+        print(f"Matched pedido line: '{line}' -> Pedido = {match.group(1)}")
+        pedido = match.group(1)  # Explicit Pedido number
+    elif match := re.search(pad_romaneio, line):
         pedido_values.add(line.split()[0])  # Pedido from first column
     elif match := re.search(pad_orcamento, line):
         pedido_values.add(line.split()[0])  # Item from first column
 
-# Set pedido to the first found value, warn if multiple
-if pedido_values:
-    pedido = list(pedido_values)[0]
-    if len(pedido_values) > 1:
-        print(f"Warning: Multiple Pedido/Item values found: {pedido_values}. Using {pedido}.")
+# Warn about multiple Pedido/Item values, but don't overwrite pedido
+if len(pedido_values) > 1:
+    print(f"Warning: Multiple Pedido/Item values found in table rows: {pedido_values}.")
+if not pedido:
+    pedido = list(pedido_values)[0] if pedido_values else "Unknown"
+    print(f"No explicit Pedido found; using {pedido} from table rows.")
+
 
 data = []
 
