@@ -39,9 +39,9 @@ pad_orcamento = r'^\d+\s+(\d+)\s+(GRAMPO.*?)\s+PC\s+(\d{1,3}(?:,\d{1,4})?)(?:\s+
 
 # Materials mapping
 materiais  = {
-    "M 30": 30, "M 27": 27, "M 24": 22.65, "7/8\"": 21, "M 22": 20.30,
-    "M 20": 18.31, "3/4\"": 17.97, "M 18": 17, "5/8\"": 15, "9/16\"": 13.30,
-    "1/2\"": 11.84
+    "M 30": "30", "M 27": "27", "M 24": "22,65", "7/8\"": "21", "M 22": "20,30",
+    "M 20": "18,31", "3/4\"": "17,97", "M 18": "17", "5/8\"": "15", "5/8\" UNC": "14,28", "9/16\"": "13,30",
+    "1/2\"": "11,84"
 }
 
 # Extraindo o PDF
@@ -201,7 +201,7 @@ for col_name, col_idx in col_indices.items():
 # Set column widths
 ws.column_dimensions['A'].width = 12  # PROD.
 ws.column_dimensions['B'].width = 8   # MAT.
-ws.column_dimensions['C'].width = 50  # DESCRIÇÃO
+ws.column_dimensions['C'].width = 40  # DESCRIÇÃO
 ws.column_dimensions['D'].width = 8   # QTD.
 ws.column_dimensions['E'].width = 8   # CORTE
 
