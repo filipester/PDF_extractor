@@ -6,6 +6,8 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font
 from openpyxl.utils.dataframe import dataframe_to_rows
 
+romaneio = 3647
+
 # Rounding function
 def round_to_5(x):
     return round(x / 5) * 5
@@ -43,7 +45,7 @@ materiais  = {
 }
 
 # Extraindo o PDF
-with pdfplumber.open("3631.pdf") as pdf:
+with pdfplumber.open(f"{romaneio}.pdf") as pdf:
     all_text = ""
     lines_by_page = []
     for page_num, page in enumerate(pdf.pages, 1):
@@ -113,8 +115,8 @@ cols = [col for col in cortes.columns if col != 'mm'] + ['mm']
 cortes = cortes[cols]
 
 # Debug: Print cortes
-print("cortes DataFrame:")
-print(cortes)
+# print("cortes DataFrame:")
+# print(cortes)
 
 # Filter GRAMPO parts
 grampos = ordem_prod[ordem_prod['Descrição'].str.contains('GRAMPO', case=False, na=False)].copy()
@@ -158,8 +160,8 @@ grouped = grampos.groupby(['Bitola', 'Abertura', 'Mod.'])
 
 
 
-print("\nFinal grampos DataFrame:")
-print(grampos)
+# print("\nFinal grampos DataFrame:")
+# print(grampos)
 
 # Define bold font
 bold_font = Font(bold=True)
@@ -199,10 +201,10 @@ for col_name, col_idx in col_indices.items():
 # Set column widths
 ws.column_dimensions['A'].width = 12  # PROD.
 ws.column_dimensions['B'].width = 8   # MAT.
-ws.column_dimensions['C'].width = 40  # DESCRIÇÃO
+ws.column_dimensions['C'].width = 50  # DESCRIÇÃO
 ws.column_dimensions['D'].width = 8   # QTD.
 ws.column_dimensions['E'].width = 8   # CORTE
 
 # Save Excel file
-wb.save("OP_Extraida.xlsx")
-print("Data saved to OP_Extraida.xlsx")
+wb.save(f"OP {pedido}.xlsx")
+print(f"Data saved to OP {pedido}.xlsx")

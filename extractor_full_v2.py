@@ -39,9 +39,9 @@ pad_orcamento = r'^\d+\s+(\d+)\s+(GRAMPO.*?)\s+PC\s+(\d{1,3}(?:,\d{1,4})?)(?:\s+
 
 # Materials mapping
 materiais  = {
-    "M 30": None, "M 27": None, "M 24": None, "7/8\"": None, "M 22": None,
-    "M 20": None, "3/4\"": None, "M 18": None, "5/8\"": None, "9/16\"": None,
-    "1/2\"": None
+    "M 30": "?", "M 27": "?", "M 24": "?", "7/8\"": "?", "M 22": "?",
+    "M 20": "?", "3/4\"": "?", "M 18": "?", "5/8\"": "?", "5/8\" UNC": "?", "9/16\"": "?",
+    "1/2\"": "?"
 }
 
 # Extraindo o PDF
@@ -156,18 +156,18 @@ output_columns = ["Produto", "Mat.", "Descrição", "Qtd.", "Corte", "Bitola", "
 grampos = grampos[output_columns]
 
 # Create PDF
-pdf = SimpleDocTemplate("OP_Extraida.pdf", pagesize=A4, leftMargin=15*mm, rightMargin=15*mm, topMargin=15*mm, bottomMargin=15*mm)
+pdf = SimpleDocTemplate(f"OP {pedido}.pdf", pagesize=A4, leftMargin=15*mm, rightMargin=15*mm, topMargin=15*mm, bottomMargin=15*mm)
 elements = []
 
 # Define styles
 styles = getSampleStyleSheet()
-header_style = ParagraphStyle(name='Header', parent=styles['Normal'], fontSize=10, leading=12, fontName='Helvetica-Bold')
+header_style = ParagraphStyle(name='Header', parent=styles['Normal'], fontSize=8, leading=12, fontName='Helvetica-Bold')
 group_style = ParagraphStyle(name='Group', parent=styles['Normal'], fontSize=8, leading=12, fontName='Helvetica-Bold')
-cell_style = ParagraphStyle(name='Cell', parent=styles['Normal'], fontSize=10, leading=12)
-center_style = ParagraphStyle(name='Center', parent=styles['Normal'], fontSize=10, leading=12, alignment=1)  # Centered
+cell_style = ParagraphStyle(name='Cell', parent=styles['Normal'], fontSize=8, leading=12)
+center_style = ParagraphStyle(name='Center', parent=styles['Normal'], fontSize=8, leading=12, alignment=1)  # Centered
 
 # Column widths (proportional to Excel: 12, 8, 40, 8, 8 units)
-col_widths = [60, 60, 180, 60, 60]  # Scaled to fit A4
+col_widths = [60, 50, 220, 45, 45]  # Scaled to fit A4
 
 # Main header
 current_date = datetime.now().strftime("%d/%m/%y")
@@ -236,4 +236,4 @@ for (bitola, abertura, mod), group in grouped:
 
 # Build PDF
 pdf.build(elements)
-print("Data saved to OP_Extraida.pdf")
+print(f"Data saved to OP {pedido}.pdf")
