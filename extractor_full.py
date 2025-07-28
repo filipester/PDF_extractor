@@ -1,16 +1,30 @@
 import pdfplumber
 import re
 import pandas as pd
+from pathlib import Path
 from datetime import datetime
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font
 from openpyxl.utils.dataframe import dataframe_to_rows
 
-romaneio = 3647
+script_dir = Path(__file__).parent
+
+pdf_files = list(script_dir.glob("*.pdf"))
+
+if not pdf_files:
+    raise FileNotFoundError("No PDF file found in the application folder.")
+
+# Use the first one found, or loop if you expect more than one
+input_file = pdf_files[0]
+romaneio = input_file.stem  # e.g., "3647" without extension
+
+
+input_file = script_dir / f"{romaneio}.pdf"
+output_dir = script_dir / "OPs"
 
 # Rounding function
 def round_to_5(x):
-    return round(x / 5) * 5
+    return x - (x % 5)
 
 # Parse description
 def parse_description(desc):
@@ -45,7 +59,7 @@ materiais  = {
 }
 
 # Extraindo o PDF
-with pdfplumber.open(f"{romaneio}.pdf") as pdf:
+with pdfplumber.open(input_file) as pdf:
     all_text = ""
     lines_by_page = []
     for page_num, page in enumerate(pdf.pages, 1):
@@ -159,7 +173,8 @@ grampos = grampos[output_columns]  # Reorder columns explicitly
 grouped = grampos.groupby(['Bitola', 'Abertura', 'Mod.'])
 
 
-
+output_dir.mkdir(parents=True, exist_ok=True)  # Creates folder if needed
+output_file = output_dir / f"OP {pedido}.xlsx"
 # print("\nFinal grampos DataFrame:")
 # print(grampos)
 
@@ -206,5 +221,5 @@ ws.column_dimensions['D'].width = 8   # QTD.
 ws.column_dimensions['E'].width = 8   # CORTE
 
 # Save Excel file
-wb.save(f"OP {pedido}.xlsx")
-print(f"Data saved to OP {pedido}.xlsx")
+wb.save(output_file)
+print(f"Data saved to {output_file}")
