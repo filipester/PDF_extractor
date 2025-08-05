@@ -218,7 +218,7 @@ for input_file in pdf_files:
         elements.append(Spacer(1, 6*mm))
 
     safe_client_name = clean_client_name(client_name or "Unknown")
-    output_pdf_path = output_dir / f"OP {pedido} - {safe_client_name}.pdf"
+    output_pdf_path = output_dir / f"OP Grampo - {pedido} - {safe_client_name}.pdf"
     pdf = SimpleDocTemplate(str(output_pdf_path), pagesize=A4, leftMargin=15*mm, rightMargin=15*mm, topMargin=15*mm, bottomMargin=15*mm)
     pdf.build(elements)
     print(f"Data saved to {output_pdf_path}")
