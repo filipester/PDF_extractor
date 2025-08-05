@@ -1,4 +1,12 @@
 PDFs/
+build/
+dist/
+OPs de Grampos/
+Romaneios/
 *.pdf
 *.log
 *.xlsx
+*.exe
+*.spec
+*.zip
+*.rs
