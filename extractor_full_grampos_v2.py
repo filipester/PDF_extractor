@@ -14,7 +14,7 @@ def round_to_5(x):
     return x - (x % 5)
 
 def parse_description(desc):
-    pattern = r'(M\s?\d+|\d+/\d+"?)\s*[xX]\s*(\d+)\s*[xX]\s*(\d+)(?:\s+([A-Z]{1,2}))?(.*)'
+    pattern = r'(M\s?\d+|\d+/\d+"?)\s*[xX]\s*(\d+)\s*[xX]\s*(\d+)(?:\s+([A-Z]+))?(.*)'
     try:
         if pd.isna(desc) or not isinstance(desc, str) or not desc.strip():
             return pd.Series([None, None, None, None])
