@@ -131,26 +131,53 @@ for input_file in pdf_files:
     elements.append(Spacer(1, 6*mm))
 
     # 🔹 FLUXO DO GRAMPO
-    elements.append(Table([[Paragraph("FLUXO DO GRAMPO", header_style)]],
-                           colWidths=[450],
-                           style=[('GRID', (0,0), (-1,-1), 0.5, colors.black),
-                                  ('ALIGN', (0,0), (-1,-1), 'CENTER')]))
-    elements.append(Spacer(1, 4*mm))
+    # elements.append(Table(
+    #     [[Paragraph("FLUXO DO GRAMPO", header_style)]],
+    #     colWidths=[450],
+    #     style=[
+    #         ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
+    #         ('ALIGN', (0, 0), (-1, -1), 'CENTER')
+    #     ]
+    # ))
+    # elements.append(Spacer(1, 4 * mm))
 
     flow_steps = [
         "Corte", "Chanframento", "Rosqueamento",
-        "Amassamento (se aplicável)", "Dobra", "Marcação", "Enegrecimento"
+        "Amassamento\n(se aplicável)", "Dobra", "Marcação", "Enegrecimento"
     ]
 
-    flow_rows = [[Paragraph("[   ]", center_style), Paragraph(step, cell_style)] for step in flow_steps]
+    # Quebra manual: 4 na primeira linha, 3 na segunda
+    row1 = flow_steps[:4]
+    row2 = flow_steps[4:]
 
-    flow_table = Table(flow_rows, colWidths=[25, 425])
+    def build_flow_row(steps):
+        row = []
+        for step in steps:
+            cell = [
+                Paragraph("[   ]", center_style),
+                Spacer(1, 1 * mm),
+                Paragraph(step, center_style)
+            ]
+            row.append(cell)
+        return row
+
+    flow_table = Table(
+        [
+            build_flow_row(row1),
+            build_flow_row(row2)
+        ],
+        colWidths=[450 / 4] * 4  # 4 colunas fixas
+    )
+
     flow_table.setStyle(TableStyle([
-        ('GRID', (0,0), (-1,-1), 0.5, colors.black),
-        ('VALIGN', (0,0), (-1,-1), 'MIDDLE')
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+        ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
     ]))
+
     elements.append(flow_table)
-    elements.append(Spacer(1, 6*mm))
+    elements.append(Spacer(1, 6 * mm))
+
 
     # 🔹 TABELA DE CORTE (original)
     table_data = [[
@@ -181,10 +208,11 @@ for input_file in pdf_files:
     qty_table.setStyle(TableStyle([('GRID', (0,0), (-1,-1), 0.5, colors.black)]))
     elements.append(qty_table)
 
-    output_path = output_dir / f"OP Grampo - {pedido}.pdf"
-    pdf = SimpleDocTemplate(str(output_path), pagesize=A4,
+    safe_client_name = clean_client_name(client_name or "Unknown")
+    output_pdf_path = output_dir / f"OP Grampo - {pedido} - {safe_client_name}.pdf"
+    pdf = SimpleDocTemplate(str(output_pdf_path), pagesize=A4,
                             leftMargin=15*mm, rightMargin=15*mm,
                             topMargin=15*mm, bottomMargin=15*mm)
     pdf.build(elements)
 
-    print(f"OP gerada: {output_path}")
+    print(f"OP gerada: {output_pdf_path}")
