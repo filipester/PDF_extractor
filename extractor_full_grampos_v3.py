@@ -13,6 +13,38 @@ from reportlab.lib.units import mm
 def round_to_5(x):
     return x - (x % 5)
 
+def build_op_header(client_name: str, pedido: str, via_nome: str, header_style: ParagraphStyle, total_width: int = 450):
+ 
+    via_style = ParagraphStyle(name="ViaStyle", parent=header_style, fontName="Helvetica-Bold", fontSize=9, alignment=1)
+    header_col_widths = [60, 50, 220, 60, 60]  # sum = 450
+    current_date = datetime.now().strftime("%d/%m/%y")
+
+    header_data = [
+        [
+            Paragraph(current_date, header_style),
+            Paragraph("Cliente:", header_style),
+            Paragraph(client_name or "Unknown", header_style),
+            Paragraph("OP/Pedido:", header_style),
+            Paragraph(pedido or "Unknown", header_style),
+        ],
+        [
+            Paragraph(f"VIA: {via_nome}", via_style),
+            "", "", "", ""
+        ]
+    ]
+
+    header_table = Table(header_data, colWidths=header_col_widths)
+    header_table.setStyle(TableStyle([
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+
+        # VIA is a whole line
+        ('SPAN', (0, 1), (-1, 1)),
+        ('ALIGN', (0, 1), (-1, 1), 'CENTER'),
+    ]))
+
+    return header_table
+
 def parse_description(desc):
     pattern = r'(M\s?\d+|\d+/\d+"?)\s*[xX]\s*(\d+)\s*[xX]\s*(\d+)(?:\s+([A-Z]+))?(.*)'
     try:
@@ -37,182 +69,179 @@ def parse_description(desc):
         return pd.Series([None, None, None, None])
 
 def clean_client_name(name):
+    # Remove anything in parentheses
     name = re.sub(r'\s*\(.*?\)', '', name)
+    # Remove "Cód.:" and following numbers
     name = re.sub(r'Cód\.:?\s*\d+', '', name, flags=re.IGNORECASE)
+    # Remove forbidden filename characters and punctuation (commas, dots)
     name = re.sub(r'[\\/*?:"<>|,\.]', '', name)
-    return name.strip()
+    # Remove extra spaces
+    name = name.strip()
+    return name
 
 pad_romaneio = r'^\d+\s+\d+\s+(\d+)\s+(.*?)\s+(\d{1,3}(?:,\d{1,4})?)$'
 pad_orcamento = r'^\d+\s+(\d+)\s+(GRAMPO.*?)\s+PC\s+(\d{1,3}(?:,\d{1,4})?)(?:\s+.*)?$'
 
-materiais = {
+materiais  = {
     "M 30": "?", "M 27": "?", "M 24": "?", "7/8\"": "?", "M 22": "?",
-    "M 20": "?", "3/4\"": "?", "M 18": "?", "5/8\"": "?",
-    "5/8\" UNC": "?", "9/16\"": "?", "1/2\"": "?"
+    "M 20": "?", "3/4\"": "?", "M 18": "?", "5/8\"": "?", "5/8\" UNC": "?", "9/16\"": "?",
+    "1/2\"": "?"
 }
 
 if getattr(sys, 'frozen', False):
+    # Running as a bundled executable
     base_path = Path(sys._MEIPASS)
     script_dir = Path(sys.executable).parent
 else:
+    # Running as a script
     base_path = Path(__file__).parent
     script_dir = Path(__file__).parent
 
 pdf_files = list(script_dir.glob("*.pdf"))
 excel_path = base_path / "cortes_grampo.xlsx"
+if not pdf_files:
+    raise FileNotFoundError("No PDF file found in the application folder.")
+
 output_dir = script_dir / "OPs de Grampos"
 output_dir.mkdir(exist_ok=True)
 
 for input_file in pdf_files:
+    romaneio = input_file.stem
+
     with pdfplumber.open(input_file) as pdf:
-        all_text = "\n".join(
-            page.extract_text() or "" for page in pdf.pages
-        )
+        all_text = ""
+        lines_by_page = []
+        for page_num, page in enumerate(pdf.pages, 1):
+            page_text = page.extract_text()
+            if page_text:
+                page_lines = page_text.split('\n')
+                lines_by_page.append((page_num, page_lines))
+                all_text += page_text + "\n"
 
     lines = all_text.split('\n')
 
-    client_name = pedido = None
+    client_name = None
+    pedido = None
     pedido_values = set()
 
     for line in lines:
-        if m := re.search(r'Cliente:\s*(.+?)(?:\s*\(\d+\)|$)', line):
-            client_name = m.group(1).strip()
-        if m := re.search(r'pedido\s*nº:\s*(\d+)', line, re.IGNORECASE):
-            pedido = m.group(1)
-        elif m := re.search(pad_romaneio, line) or re.search(pad_orcamento, line):
+        if match := re.search(r'Cliente:\s*(.+?)(?:\s*\(\d+\)|$)', line):
+            client_name = match.group(1).strip()
+        if match := re.search(r'(?i)pedido\s*nº:\s*(\d+)\s*data:', line, re.IGNORECASE):
+            pedido = match.group(1)
+        elif match := re.search(pad_romaneio, line):
+            pedido_values.add(line.split()[0])
+        elif match := re.search(pad_orcamento, line):
             pedido_values.add(line.split()[0])
 
-    pedido = pedido or (list(pedido_values)[0] if pedido_values else "Unknown")
+    if not pedido:
+        pedido = list(pedido_values)[0] if pedido_values else "Unknown"
 
     data = []
-    for line in lines:
-        if m := re.search(pad_romaneio, line):
-            data.append([m.group(1), m.group(2), float(m.group(3).replace(',', '.'))])
-        elif m := re.search(pad_orcamento, line):
-            data.append([m.group(1), m.group(2), float(m.group(3).replace(',', '.'))])
+    for page_num, page_lines in lines_by_page:
+        for line in page_lines:
+            if match := re.search(pad_romaneio, line):
+                produto = match.group(1)
+                descricao = match.group(2).strip()
+                quantidade = match.group(3).replace(',', '.')
+                data.append([produto, descricao, float(quantidade)])
+            elif match := re.search(pad_orcamento, line):
+                produto = match.group(1)
+                descricao = match.group(2).strip()
+                quantidade = match.group(3).replace(',', '.')
+                data.append([produto, descricao, float(quantidade)])
 
     ordem_prod = pd.DataFrame(data, columns=["Produto", "Descrição", "Qtd."])
 
     cortes = pd.read_excel(excel_path)
-    cortes[['Bitola', 'Abertura', 'Base', 'Mod.']] = cortes['Grampo'].str.split('x', expand=True)
+    cortes[["Bitola", "Abertura", "Base", "Mod."]] = cortes['Grampo'].str.split('x', expand=True)
+    cortes.drop(columns='Grampo', inplace=True)
     cortes['mm'] = cortes['mm'].astype(int)
+    cortes['Abertura'] = cortes['Abertura'].astype(str).str.strip()
+    cortes['Bitola'] = cortes['Bitola'].str.strip()
+    cortes['Mod.'] = cortes['Mod.'].str.strip().str.upper()
+    cols = [col for col in cortes.columns if col != 'mm'] + ['mm']
+    cortes = cortes[cols]
 
     grampos = ordem_prod[ordem_prod['Descrição'].str.contains('GRAMPO', case=False, na=False)].copy()
     grampos[['Bitola', 'Abertura', 'Comp.', 'Mod.']] = grampos['Descrição'].apply(parse_description)
     grampos['Mat.'] = grampos['Bitola'].map(materiais)
 
     grampos = grampos.merge(
-        cortes[['Bitola', 'Abertura', 'Base', 'Mod.', 'mm']],
-        on=['Bitola', 'Abertura', 'Mod.'],
-        how='left'
+        cortes[["Bitola", "Abertura", "Base", "Mod.", "mm"]],
+        on=["Bitola", "Abertura", "Mod."],
+        how="left"
     )
 
-    grampos['Corte'] = grampos['mm'] + 2 * (grampos['Comp.'].astype(float) - grampos['Base'].astype(float))
-    grampos['Corte'] = grampos['Corte'].apply(round_to_5)
+    grampos["Comp."] = pd.to_numeric(grampos["Comp."], errors="coerce")
+    grampos["Base"] = pd.to_numeric(grampos["Base"], errors="coerce")
+    grampos = grampos.dropna(subset=['mm', 'Base', 'Comp.'])
+    grampos["Corte"] = grampos["mm"] + 2 * (grampos["Comp."] - grampos["Base"])
+    grampos["Corte"] = grampos["Corte"].apply(round_to_5)
 
-    styles = getSampleStyleSheet()
-    header_style = ParagraphStyle('Header', fontSize=8, fontName='Helvetica-Bold')
-    cell_style = ParagraphStyle('Cell', fontSize=8)
-    center_style = ParagraphStyle('Center', fontSize=8, alignment=1)
+    output_columns = ["Produto", "Mat.", "Descrição", "Qtd.", "Corte", "Bitola", "Abertura", "Mod."]
+    grampos = grampos[output_columns]
+    grampos = grampos.assign(Produzido="")
+    grampos = grampos.sort_values(by="Corte", ascending=False)
 
     elements = []
 
-    # 🔹 CABEÇALHO
-    header = Table([[
-        Paragraph(datetime.now().strftime("%d/%m/%y"), header_style),
-        Paragraph("Cliente:", header_style),
-        Paragraph(client_name or "Unknown", header_style),
-        Paragraph("OP / Pedido:", header_style),
-        Paragraph(pedido, header_style)
-    ]], colWidths=[60, 50, 220, 60, 60])
+    styles = getSampleStyleSheet()
+    header_style = ParagraphStyle(name='Header', parent=styles['Normal'], fontSize=8, leading=12, fontName='Helvetica-Bold')
+    group_style = ParagraphStyle(name='Group', parent=styles['Normal'], fontSize=8, leading=12, fontName='Helvetica-Bold')
+    cell_style = ParagraphStyle(name='Cell', parent=styles['Normal'], fontSize=8, leading=12)
+    center_style = ParagraphStyle(name='Center', parent=styles['Normal'], fontSize=8, leading=12, alignment=1)
 
-    header.setStyle(TableStyle([('GRID', (0,0), (-1,-1), 0.5, colors.black)]))
-    elements.append(header)
+    col_widths = [60, 50, 200, 45, 45, 50] # Sum must be 450
+
+    elements.append(build_op_header(client_name=client_name, pedido=pedido, via_nome="Teste - Via Corte", header_style=header_style))
     elements.append(Spacer(1, 6*mm))
 
-    # 🔹 FLUXO DO GRAMPO
-    # elements.append(Table(
-    #     [[Paragraph("FLUXO DO GRAMPO", header_style)]],
-    #     colWidths=[450],
-    #     style=[
-    #         ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
-    #         ('ALIGN', (0, 0), (-1, -1), 'CENTER')
-    #     ]
-    # ))
-    # elements.append(Spacer(1, 4 * mm))
+    grouped = grampos.groupby(['Bitola', 'Abertura', 'Mod.'])
 
-    flow_steps = [
-        "Corte", "Chanframento", "Rosqueamento",
-        "Amassamento\n(se aplicável)", "Dobra", "Marcação", "Enegrecimento"
-    ]
+    for (bitola, abertura, mod), group in grouped:
+        group_header = [[Paragraph(f"{bitola} X {abertura} X {mod}", ParagraphStyle(name='GroupCenter', parent=group_style, alignment=1))]]
+        group_header_table = Table(group_header, colWidths=[sum(col_widths)])
+        group_header_table.setStyle(TableStyle([
+            ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+            ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
+        ]))
 
-    # Quebra manual: 4 na primeira linha, 3 na segunda
-    row1 = flow_steps[:4]
-    row2 = flow_steps[4:]
-
-    def build_flow_row(steps):
-        row = []
-        for step in steps:
-            cell = [
-                Paragraph("[   ]", center_style),
-                Spacer(1, 1 * mm),
-                Paragraph(step, center_style)
-            ]
-            row.append(cell)
-        return row
-
-    flow_table = Table(
-        [
-            build_flow_row(row1),
-            build_flow_row(row2)
-        ],
-        colWidths=[450 / 4] * 4  # 4 colunas fixas
-    )
-
-    flow_table.setStyle(TableStyle([
-        ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
-        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-        ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
-    ]))
-
-    elements.append(flow_table)
-    elements.append(Spacer(1, 6 * mm))
-
-
-    # 🔹 TABELA DE CORTE (original)
-    table_data = [[
-        "PROD.", "MAT.", "DESCRIÇÃO", "QTD.", "CORTE"
-    ]]
-    for _, row in grampos.iterrows():
+        table_data = []
         table_data.append([
-            row["Produto"], row["Mat."], row["Descrição"],
-            int(row["Qtd."]), row["Corte"]
+            Paragraph("PROD.", group_style),
+            Paragraph("MAT.", group_style),
+            Paragraph("DESCRIÇÃO", group_style),
+            Paragraph("QTD.", group_style),
+            Paragraph("CORTE", group_style),
+            Paragraph("PRODUZ.", group_style)
         ])
+        for _, row in group[["Produto", "Mat.", "Descrição", "Qtd.", "Corte", "Produzido"]].iterrows():
+            table_data.append([
+                Paragraph(str(row["Produto"]), cell_style),
+                Paragraph(str(row["Mat."]), center_style),
+                Paragraph(str(row["Descrição"]), cell_style),
+                Paragraph(str(int(row["Qtd."])), center_style),
+                Paragraph(str(row["Corte"]), center_style),
+                Paragraph("", center_style)
+            ])
 
-    cut_table = Table(table_data, colWidths=[60, 50, 220, 45, 45])
-    cut_table.setStyle(TableStyle([
-        ('GRID', (0,0), (-1,-1), 0.5, colors.black),
-        ('ALIGN', (1,1), (-1,-1), 'CENTER')
-    ]))
+        group_table = Table(table_data, colWidths=col_widths)
+        group_table.setStyle(TableStyle([
+            ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+            ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
+            ('ALIGN', (1, 1), (1, -1), 'CENTER'),
+            ('ALIGN', (3, 1), (3, -1), 'CENTER'),
+            ('ALIGN', (4, 1), (4, -1), 'CENTER'),
+            ('ALIGN', (5, 1), (5, -1), 'CENTER'), 
+        ]))
 
-    elements.append(cut_table)
-    elements.append(Spacer(1, 6*mm))
-
-    # 🔹 CONTROLE DE QUANTIDADES
-    qty_table = Table([[
-        "Qtd Planejada:", "__________",
-        "Qtd Produzida:", "__________",
-        "Qtd Refugada:", "__________"
-    ]], colWidths=[70, 60, 80, 60, 80, 60])
-
-    qty_table.setStyle(TableStyle([('GRID', (0,0), (-1,-1), 0.5, colors.black)]))
-    elements.append(qty_table)
+        elements.append(group_header_table)
+        elements.append(group_table)
+        elements.append(Spacer(1, 6*mm))
 
     safe_client_name = clean_client_name(client_name or "Unknown")
     output_pdf_path = output_dir / f"OP Grampo - {pedido} - {safe_client_name}.pdf"
-    pdf = SimpleDocTemplate(str(output_pdf_path), pagesize=A4,
-                            leftMargin=15*mm, rightMargin=15*mm,
-                            topMargin=15*mm, bottomMargin=15*mm)
+    pdf = SimpleDocTemplate(str(output_pdf_path), pagesize=A4, leftMargin=15*mm, rightMargin=15*mm, topMargin=15*mm, bottomMargin=15*mm)
     pdf.build(elements)
-
-    print(f"OP gerada: {output_pdf_path}")
+    print(f"Data saved to {output_pdf_path}")
