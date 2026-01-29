@@ -5,13 +5,38 @@ import re
 from pathlib import Path
 from datetime import datetime
 from reportlab.lib.pagesizes import A4
-from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, PageBreak
 from reportlab.lib import colors
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import mm
 
 def round_to_5(x):
     return x - (x % 5)
+
+def draw_checkbox(size=8):
+    return Table(
+        [[""]],
+        colWidths=[size],
+        rowHeights=[size],
+        style=TableStyle([
+            ('GRID', (0, 0), (-1, -1), 0.75, colors.black),
+        ])
+    )
+
+def split_operations(operations, min_cols=3):
+    total = len(operations)
+
+    # Cabe tudo em uma linha
+    if total <= min_cols:
+        return [operations], min_cols
+
+    # Precisa de duas linhas
+    cols = max(min_cols, (total + 1) // 2)
+    row1 = operations[:cols]
+    row2 = operations[cols:]
+
+    return [row1, row2], cols
+
 
 def build_styles():
     styles = getSampleStyleSheet()
@@ -78,40 +103,54 @@ def build_op_header(client_name: str, pedido: str, via_nome: str, header_style: 
 
     return header_table
 
-def build_operations_table(titulo, operacoes, styles):
+def build_operations_table(operations, styles):
     elements = []
 
-    header_style = styles["header"]
-    styles["cell"] = styles["cell"]
-    styles["center"] = styles["center"]
+    rows, cols = split_operations(operations, min_cols=3)
 
-    elements.append(
-        Table(
-            [[Paragraph(titulo, header_style)]],
-            colWidths=[450],
-            style=[
-                ('GRID', (0,0), (-1,-1), 0.5, colors.black),
-                ('ALIGN', (0,0), (-1,-1), 'CENTER')
-            ]
-        )
-    )
-    elements.append(Spacer(1, 4*mm))
+    table_data = []
 
-    rows = [
-        [Paragraph("[   ]", styles["center"]), Paragraph(op, styles["cell"])]
-        for op in operacoes
-    ]
+    for row in rows:
+        padded = row + [""] * (cols - len(row))
+        row_cells = []
 
-    table = Table(rows, colWidths=[25, 425])
+        for op in padded:
+            if op:
+                cell = Table(
+                    [[
+                        draw_checkbox(8),
+                        Paragraph(op, styles["cell"])
+                    ]],
+                    colWidths=[14, None],
+                    style=TableStyle([
+                        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                        ('LEFTPADDING', (0, 0), (-1, -1), 4),
+                        ('RIGHTPADDING', (0, 0), (-1, -1), 4),
+                        ('TOPPADDING', (0, 0), (-1, -1), 2),
+                        ('BOTTOMPADDING', (0, 0), (-1, -1), 2),
+                    ])
+                )
+                row_cells.append(cell)
+            else:
+                row_cells.append("")
+
+        table_data.append(row_cells)
+
+    col_widths = [450 / cols] * cols
+
+    table = Table(table_data, colWidths=col_widths)
     table.setStyle(TableStyle([
-        ('GRID', (0,0), (-1,-1), 0.5, colors.black),
-        ('VALIGN', (0,0), (-1,-1), 'MIDDLE')
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
     ]))
 
     elements.append(table)
-    elements.append(Spacer(1, 6*mm))
+    elements.append(Spacer(1, 4 * mm))
 
     return elements
+
+
+
 
 def build_items_tables(grampos, styles, table_col_widths):
     elements = []
@@ -218,14 +257,14 @@ materiais  = {
     "1/2\"": "?"
 }
 
-OPERACOES_GRAMPO = {
+operation_grampo = {
     "preparacao": [
         "Corte",
         "Chanfro",
         "Laminação"
     ],
     "dobra": [
-        "Amassamento",
+        "Amassamento (Mod. A)",
         "Dobra",
         "Marcação / Enegrecimento"
     ],
@@ -233,16 +272,16 @@ OPERACOES_GRAMPO = {
         "Corte",
         "Chanfro",
         "Laminação",
-        "Amassamento",
+        "Amassamento (Mod. A)",
         "Dobra",
         "Marcação / Enegrecimento"
     ]
 }
 
 VIAS = {
-    "preparacao": "VIA – CORTE - CHANFRO - LAMINAÇÃO",
-    "dobra": "VIA – AMASSAD0* - DOBRA - MARCAÇÃO",
-    "conferencia": "VIA – CONFERÊNCIA"
+    "preparacao": "CORTE - CHANFRO - LAMINAÇÃO",
+    "dobra": "AMASSADO - DOBRA - MARCAÇÃO",
+    "conferencia": "CONFERÊNCIA"
 }
 
 
@@ -347,21 +386,19 @@ for input_file in pdf_files:
     header_col_widths = [60, 50, 220, 60, 60]  # sum = 450
     table_col_widths = [60, 50, 200, 45, 45, 50] # Sum must be 450
 
-
+    elements = []
     for via_key, via_nome in VIAS.items():
-        elements = []
 
         # Header
         elements.append(build_op_header(client_name, pedido, via_nome, styles["header"], header_col_widths))
         
         # Via
-        elements.extend(build_operations_table("OPERAÇÕES", OPERACOES_GRAMPO[via_key],styles))
+        elements.extend(build_operations_table(operation_grampo[via_key],styles))
 
         # Table
         elements.extend(build_items_tables(grampos, styles, table_col_widths))
+        elements.append(PageBreak())
 
-        
-    elements.append(Spacer(1, 6*mm))
 
     safe_client_name = clean_client_name(client_name or "Unknown")
     output_pdf_path = output_dir / f"OP Grampo - {pedido} - {safe_client_name}.pdf"
