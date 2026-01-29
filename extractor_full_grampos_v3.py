@@ -13,10 +13,43 @@ from reportlab.lib.units import mm
 def round_to_5(x):
     return x - (x % 5)
 
-def build_op_header(client_name: str, pedido: str, via_nome: str, header_style: ParagraphStyle, total_width: int = 450):
+def build_styles():
+    styles = getSampleStyleSheet()
+
+    return {
+        "header": ParagraphStyle(
+            name="Header",
+            parent=styles["Normal"],
+            fontSize=8,
+            leading=12,
+            fontName="Helvetica-Bold"
+        ),
+        "group": ParagraphStyle(
+            name="Group",
+            parent=styles["Normal"],
+            fontSize=8,
+            leading=12,
+            fontName="Helvetica-Bold"
+        ),
+        "cell": ParagraphStyle(
+            name="Cell",
+            parent=styles["Normal"],
+            fontSize=8,
+            leading=12
+        ),
+        "center": ParagraphStyle(
+            name="Center",
+            parent=styles["Normal"],
+            fontSize=8,
+            leading=12,
+            alignment=1
+        )
+    }
+
+
+def build_op_header(client_name: str, pedido: str, via_nome: str, header_style: ParagraphStyle, col_widhts: list):
  
     via_style = ParagraphStyle(name="ViaStyle", parent=header_style, fontName="Helvetica-Bold", fontSize=9, alignment=1)
-    header_col_widths = [60, 50, 220, 60, 60]  # sum = 450
     current_date = datetime.now().strftime("%d/%m/%y")
 
     header_data = [
@@ -33,7 +66,7 @@ def build_op_header(client_name: str, pedido: str, via_nome: str, header_style: 
         ]
     ]
 
-    header_table = Table(header_data, colWidths=header_col_widths)
+    header_table = Table(header_data, colWidths=col_widhts)
     header_table.setStyle(TableStyle([
         ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
         ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
@@ -44,6 +77,103 @@ def build_op_header(client_name: str, pedido: str, via_nome: str, header_style: 
     ]))
 
     return header_table
+
+def build_operations_table(titulo, operacoes, styles):
+    elements = []
+
+    header_style = styles["header"]
+    styles["cell"] = styles["cell"]
+    styles["center"] = styles["center"]
+
+    elements.append(
+        Table(
+            [[Paragraph(titulo, header_style)]],
+            colWidths=[450],
+            style=[
+                ('GRID', (0,0), (-1,-1), 0.5, colors.black),
+                ('ALIGN', (0,0), (-1,-1), 'CENTER')
+            ]
+        )
+    )
+    elements.append(Spacer(1, 4*mm))
+
+    rows = [
+        [Paragraph("[   ]", styles["center"]), Paragraph(op, styles["cell"])]
+        for op in operacoes
+    ]
+
+    table = Table(rows, colWidths=[25, 425])
+    table.setStyle(TableStyle([
+        ('GRID', (0,0), (-1,-1), 0.5, colors.black),
+        ('VALIGN', (0,0), (-1,-1), 'MIDDLE')
+    ]))
+
+    elements.append(table)
+    elements.append(Spacer(1, 6*mm))
+
+    return elements
+
+def build_items_tables(grampos, styles, table_col_widths):
+    elements = []
+
+    grouped = grampos.groupby(['Bitola', 'Abertura', 'Mod.'])
+
+    for (bitola, abertura, mod), group in grouped:
+        group_header = [[
+            Paragraph(
+                f"{bitola} X {abertura} X {mod}",
+                ParagraphStyle(
+                    name='GroupCenter',
+                    parent=styles["group"],
+                    alignment=1
+                )
+            )
+        ]]
+        group_header_table = Table(
+            group_header,
+            colWidths=[sum(table_col_widths)]
+        )
+        group_header_table.setStyle(TableStyle([
+            ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+            ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
+        ]))
+
+        table_data = [[
+            Paragraph("PROD.", styles["group"]),
+            Paragraph("MAT.", styles["group"]),
+            Paragraph("DESCRIÇÃO", styles["group"]),
+            Paragraph("QTD.", styles["group"]),
+            Paragraph("CORTE", styles["group"]),
+            Paragraph("PRODUZ.", styles["group"]),
+        ]]
+
+        for _, row in group[["Produto", "Mat.", "Descrição", "Qtd.", "Corte", "Produzido"]].iterrows():
+            table_data.append([
+                Paragraph(str(row["Produto"]), styles["cell"]),
+                Paragraph(str(row["Mat."]), styles["center"]),
+                Paragraph(str(row["Descrição"]), styles["cell"]),
+                Paragraph(str(int(row["Qtd."])), styles["center"]),
+                Paragraph(str(int(row["Corte"])), styles["center"]),
+                Paragraph("", styles["center"]),
+            ])
+
+        group_table = Table(table_data, colWidths=table_col_widths)
+        group_table.setStyle(TableStyle([
+            ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+            ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
+            ('ALIGN', (1, 1), (1, -1), 'CENTER'),
+            ('ALIGN', (3, 1), (3, -1), 'CENTER'),
+            ('ALIGN', (4, 1), (4, -1), 'CENTER'),
+            ('ALIGN', (5, 1), (5, -1), 'CENTER'),
+        ]))
+
+        elements.extend([
+            group_header_table,
+            group_table,
+            Spacer(1, 6 * mm)
+        ])
+
+    return elements
 
 def parse_description(desc):
     pattern = r'(M\s?\d+|\d+/\d+"?)\s*[xX]\s*(\d+)\s*[xX]\s*(\d+)(?:\s+([A-Z]+))?(.*)'
@@ -87,6 +217,34 @@ materiais  = {
     "M 20": "?", "3/4\"": "?", "M 18": "?", "5/8\"": "?", "5/8\" UNC": "?", "9/16\"": "?",
     "1/2\"": "?"
 }
+
+OPERACOES_GRAMPO = {
+    "preparacao": [
+        "Corte",
+        "Chanfro",
+        "Laminação"
+    ],
+    "dobra": [
+        "Amassamento",
+        "Dobra",
+        "Marcação / Enegrecimento"
+    ],
+    "conferencia": [
+        "Corte",
+        "Chanfro",
+        "Laminação",
+        "Amassamento",
+        "Dobra",
+        "Marcação / Enegrecimento"
+    ]
+}
+
+VIAS = {
+    "preparacao": "VIA – CORTE - CHANFRO - LAMINAÇÃO",
+    "dobra": "VIA – AMASSAD0* - DOBRA - MARCAÇÃO",
+    "conferencia": "VIA – CONFERÊNCIA"
+}
+
 
 if getattr(sys, 'frozen', False):
     # Running as a bundled executable
@@ -184,61 +342,26 @@ for input_file in pdf_files:
     grampos = grampos.assign(Produzido="")
     grampos = grampos.sort_values(by="Corte", ascending=False)
 
-    elements = []
+    styles = build_styles()
 
-    styles = getSampleStyleSheet()
-    header_style = ParagraphStyle(name='Header', parent=styles['Normal'], fontSize=8, leading=12, fontName='Helvetica-Bold')
-    group_style = ParagraphStyle(name='Group', parent=styles['Normal'], fontSize=8, leading=12, fontName='Helvetica-Bold')
-    cell_style = ParagraphStyle(name='Cell', parent=styles['Normal'], fontSize=8, leading=12)
-    center_style = ParagraphStyle(name='Center', parent=styles['Normal'], fontSize=8, leading=12, alignment=1)
+    header_col_widths = [60, 50, 220, 60, 60]  # sum = 450
+    table_col_widths = [60, 50, 200, 45, 45, 50] # Sum must be 450
 
-    col_widths = [60, 50, 200, 45, 45, 50] # Sum must be 450
 
-    elements.append(build_op_header(client_name=client_name, pedido=pedido, via_nome="Teste - Via Corte", header_style=header_style))
+    for via_key, via_nome in VIAS.items():
+        elements = []
+
+        # Header
+        elements.append(build_op_header(client_name, pedido, via_nome, styles["header"], header_col_widths))
+        
+        # Via
+        elements.extend(build_operations_table("OPERAÇÕES", OPERACOES_GRAMPO[via_key],styles))
+
+        # Table
+        elements.extend(build_items_tables(grampos, styles, table_col_widths))
+
+        
     elements.append(Spacer(1, 6*mm))
-
-    grouped = grampos.groupby(['Bitola', 'Abertura', 'Mod.'])
-
-    for (bitola, abertura, mod), group in grouped:
-        group_header = [[Paragraph(f"{bitola} X {abertura} X {mod}", ParagraphStyle(name='GroupCenter', parent=group_style, alignment=1))]]
-        group_header_table = Table(group_header, colWidths=[sum(col_widths)])
-        group_header_table.setStyle(TableStyle([
-            ('VALIGN', (0, 0), (-1, -1), 'TOP'),
-            ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
-        ]))
-
-        table_data = []
-        table_data.append([
-            Paragraph("PROD.", group_style),
-            Paragraph("MAT.", group_style),
-            Paragraph("DESCRIÇÃO", group_style),
-            Paragraph("QTD.", group_style),
-            Paragraph("CORTE", group_style),
-            Paragraph("PRODUZ.", group_style)
-        ])
-        for _, row in group[["Produto", "Mat.", "Descrição", "Qtd.", "Corte", "Produzido"]].iterrows():
-            table_data.append([
-                Paragraph(str(row["Produto"]), cell_style),
-                Paragraph(str(row["Mat."]), center_style),
-                Paragraph(str(row["Descrição"]), cell_style),
-                Paragraph(str(int(row["Qtd."])), center_style),
-                Paragraph(str(row["Corte"]), center_style),
-                Paragraph("", center_style)
-            ])
-
-        group_table = Table(table_data, colWidths=col_widths)
-        group_table.setStyle(TableStyle([
-            ('VALIGN', (0, 0), (-1, -1), 'TOP'),
-            ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
-            ('ALIGN', (1, 1), (1, -1), 'CENTER'),
-            ('ALIGN', (3, 1), (3, -1), 'CENTER'),
-            ('ALIGN', (4, 1), (4, -1), 'CENTER'),
-            ('ALIGN', (5, 1), (5, -1), 'CENTER'), 
-        ]))
-
-        elements.append(group_header_table)
-        elements.append(group_table)
-        elements.append(Spacer(1, 6*mm))
 
     safe_client_name = clean_client_name(client_name or "Unknown")
     output_pdf_path = output_dir / f"OP Grampo - {pedido} - {safe_client_name}.pdf"
