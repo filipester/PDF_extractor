@@ -214,6 +214,24 @@ def build_items_tables(grampos, styles, table_col_widths):
 
     return elements
 
+def build_conference_summary(total_planejado, styles, col_widths):
+    table_data = [[
+        Paragraph(f"<b>Planejado:</b> {total_planejado}", styles["cell"]),
+        Paragraph("<b>Produzido:</b> ____________", styles["cell"]),
+        Paragraph("<b>Refugado:</b> ____________", styles["cell"]),
+    ]]
+
+    table = Table(table_data, colWidths=col_widths)
+    table.setStyle(TableStyle([
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+        ('LEFTPADDING', (0, 0), (-1, -1), 6),
+        ('RIGHTPADDING', (0, 0), (-1, -1), 6),
+    ]))
+
+    return [Spacer(1, 6 * mm), table]
+
+
 def parse_description(desc):
     pattern = r'(M\s?\d+|\d+/\d+"?)\s*[xX]\s*(\d+)\s*[xX]\s*(\d+)(?:\s+([A-Z]+))?(.*)'
     try:
@@ -380,11 +398,13 @@ for input_file in pdf_files:
     grampos = grampos[output_columns]
     grampos = grampos.assign(Produzido="")
     grampos = grampos.sort_values(by="Corte", ascending=False)
+    total_planejado = int(grampos["Qtd."].sum())
 
     styles = build_styles()
 
     header_col_widths = [60, 50, 220, 60, 60]  # sum = 450
     table_col_widths = [60, 50, 200, 45, 45, 50] # Sum must be 450
+    conference_col_widths = [150, 150, 150]
 
     elements = []
     for via_key, via_nome in VIAS.items():
@@ -397,6 +417,9 @@ for input_file in pdf_files:
 
         # Table
         elements.extend(build_items_tables(grampos, styles, table_col_widths))
+        if via_key == "conferencia":
+            elements.extend(build_conference_summary(total_planejado, styles, conference_col_widths))
+        
         elements.append(PageBreak())
 
 
