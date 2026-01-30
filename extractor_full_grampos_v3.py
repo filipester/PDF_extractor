@@ -1,3 +1,5 @@
+# version 3.0 - stable
+
 import sys
 import pdfplumber
 import pandas as pd
@@ -380,6 +382,9 @@ for input_file in pdf_files:
     cortes = cortes[cols]
 
     grampos = ordem_prod[ordem_prod['Descrição'].str.contains('GRAMPO', case=False, na=False)].copy()
+    if grampos.empty:
+        print(f"[INFO] Pedido {pedido} não tem GRAMPO. Pulando.")
+        continue
     grampos[['Bitola', 'Abertura', 'Comp.', 'Mod.']] = grampos['Descrição'].apply(parse_description)
     grampos['Mat.'] = grampos['Bitola'].map(materiais)
 

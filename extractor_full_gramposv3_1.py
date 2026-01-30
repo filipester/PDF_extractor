@@ -1,3 +1,5 @@
+# version 3.0 - stable
+
 import sys
 import pdfplumber
 import pandas as pd
@@ -382,8 +384,8 @@ for input_file in pdf_files:
     production_order = pd.DataFrame(data, columns=["Product", "Description", "Qty"])
 
     cut_sizes = pd.read_excel(excel_path)
-    cut_sizes[["Gauge", "Width", "Base", "Mod"]] = cut_sizes['ubolt'].str.split('x', expand=True)
-    cut_sizes.drop(columns='ubolt', inplace=True)
+    cut_sizes[["Gauge", "Width", "Base", "Mod"]] = cut_sizes['Grampo'].str.split('x', expand=True)
+    cut_sizes.drop(columns='Grampo', inplace=True)
     cut_sizes['mm'] = cut_sizes['mm'].astype(int)
     cut_sizes['Width'] = cut_sizes['Width'].astype(str).str.strip()
     cut_sizes['Gauge'] = cut_sizes['Gauge'].str.strip()
