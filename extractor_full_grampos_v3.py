@@ -351,7 +351,6 @@ for input_file in pdf_files:
 
     if not pedido:
         pedido = list(pedido_values)[0] if pedido_values else "Unknown"
-
     data = []
     for page_num, page_lines in lines_by_page:
         for line in page_lines:
@@ -365,6 +364,8 @@ for input_file in pdf_files:
                 descricao = match.group(2).strip()
                 quantidade = match.group(3).replace(',', '.')
                 data.append([produto, descricao, float(quantidade)])
+    
+    print(f"Gerando OP {pedido} - Cliente: {client_name}")
 
     ordem_prod = pd.DataFrame(data, columns=["Produto", "Descrição", "Qtd."])
 
