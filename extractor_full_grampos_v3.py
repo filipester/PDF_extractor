@@ -303,134 +303,143 @@ VIAS = {
     "dobra": "AMASSADO - DOBRA - MARCAÇÃO",
     "conferencia": "CONFERÊNCIA"
 }
+# HEADERS (MUST SUM 450)
+header_col_widths = [60, 50, 220, 60, 60]
+table_col_widths = [60, 50, 200, 45, 45, 50]
+conference_col_widths = [150, 150, 150]
 
+def main():
+    if getattr(sys, 'frozen', False):
+        # Running as a bundled executable
+        base_path = Path(sys._MEIPASS)
+        script_dir = Path(sys.executable).parent
+    else:
+        # Running as a script
+        base_path = Path(__file__).parent
+        script_dir = Path(__file__).parent
 
-if getattr(sys, 'frozen', False):
-    # Running as a bundled executable
-    base_path = Path(sys._MEIPASS)
-    script_dir = Path(sys.executable).parent
-else:
-    # Running as a script
-    base_path = Path(__file__).parent
-    script_dir = Path(__file__).parent
+    pdf_files = list(script_dir.glob("*.pdf"))
+    excel_path = base_path / "cortes_grampo.xlsx"
+    if not pdf_files:
+        raise FileNotFoundError("No PDF file found in the application folder.")
 
-pdf_files = list(script_dir.glob("*.pdf"))
-excel_path = base_path / "cortes_grampo.xlsx"
-if not pdf_files:
-    raise FileNotFoundError("No PDF file found in the application folder.")
+    output_dir = script_dir / "OPs de Grampos"
+    output_dir.mkdir(exist_ok=True)
 
-output_dir = script_dir / "OPs de Grampos"
-output_dir.mkdir(exist_ok=True)
+    for input_file in pdf_files:
+        romaneio = input_file.stem
 
-for input_file in pdf_files:
-    romaneio = input_file.stem
+        with pdfplumber.open(input_file) as pdf:
+            all_text = ""
+            lines_by_page = []
+            for page_num, page in enumerate(pdf.pages, 1):
+                page_text = page.extract_text()
+                if page_text:
+                    page_lines = page_text.split('\n')
+                    lines_by_page.append((page_num, page_lines))
+                    all_text += page_text + "\n"
 
-    with pdfplumber.open(input_file) as pdf:
-        all_text = ""
-        lines_by_page = []
-        for page_num, page in enumerate(pdf.pages, 1):
-            page_text = page.extract_text()
-            if page_text:
-                page_lines = page_text.split('\n')
-                lines_by_page.append((page_num, page_lines))
-                all_text += page_text + "\n"
+        lines = all_text.split('\n')
 
-    lines = all_text.split('\n')
+        client_name = None
+        pedido = None
+        pedido_values = set()
 
-    client_name = None
-    pedido = None
-    pedido_values = set()
-
-    for line in lines:
-        if match := re.search(r'Cliente:\s*(.+?)(?:\s*\(\d+\)|$)', line):
-            client_name = match.group(1).strip()
-        if match := re.search(r'(?i)pedido\s*nº:\s*(\d+)\s*data:', line, re.IGNORECASE):
-            pedido = match.group(1)
-        elif match := re.search(pad_romaneio, line):
-            pedido_values.add(line.split()[0])
-        elif match := re.search(pad_orcamento, line):
-            pedido_values.add(line.split()[0])
-
-    if not pedido:
-        pedido = list(pedido_values)[0] if pedido_values else "Unknown"
-    data = []
-    for page_num, page_lines in lines_by_page:
-        for line in page_lines:
-            if match := re.search(pad_romaneio, line):
-                produto = match.group(1)
-                descricao = match.group(2).strip()
-                quantidade = match.group(3).replace(',', '.')
-                data.append([produto, descricao, float(quantidade)])
+        for line in lines:
+            if match := re.search(r'Cliente:\s*(.+?)(?:\s*\(\d+\)|$)', line):
+                client_name = match.group(1).strip()
+            if match := re.search(r'(?i)pedido\s*nº:\s*(\d+)\s*data:', line, re.IGNORECASE):
+                pedido = match.group(1)
+            elif match := re.search(pad_romaneio, line):
+                pedido_values.add(line.split()[0])
             elif match := re.search(pad_orcamento, line):
-                produto = match.group(1)
-                descricao = match.group(2).strip()
-                quantidade = match.group(3).replace(',', '.')
-                data.append([produto, descricao, float(quantidade)])
-    
-    print(f"Gerando OP {pedido} - Cliente: {client_name}")
+                pedido_values.add(line.split()[0])
 
-    ordem_prod = pd.DataFrame(data, columns=["Produto", "Descrição", "Qtd."])
+        if not pedido:
+            pedido = list(pedido_values)[0] if pedido_values else "Unknown"
+        data = []
+        for page_num, page_lines in lines_by_page:
+            for line in page_lines:
+                if match := re.search(pad_romaneio, line):
+                    produto = match.group(1)
+                    descricao = match.group(2).strip()
+                    quantidade = match.group(3).replace(',', '.')
+                    data.append([produto, descricao, float(quantidade)])
+                elif match := re.search(pad_orcamento, line):
+                    produto = match.group(1)
+                    descricao = match.group(2).strip()
+                    quantidade = match.group(3).replace(',', '.')
+                    data.append([produto, descricao, float(quantidade)])
 
-    cortes = pd.read_excel(excel_path)
-    cortes[["Bitola", "Abertura", "Base", "Mod."]] = cortes['Grampo'].str.split('x', expand=True)
-    cortes.drop(columns='Grampo', inplace=True)
-    cortes['mm'] = cortes['mm'].astype(int)
-    cortes['Abertura'] = cortes['Abertura'].astype(str).str.strip()
-    cortes['Bitola'] = cortes['Bitola'].str.strip()
-    cortes['Mod.'] = cortes['Mod.'].str.strip().str.upper()
-    cols = [col for col in cortes.columns if col != 'mm'] + ['mm']
-    cortes = cortes[cols]
+        print(f"Gerando OP {pedido} - Cliente: {client_name}")
 
-    grampos = ordem_prod[ordem_prod['Descrição'].str.contains('GRAMPO', case=False, na=False)].copy()
-    if grampos.empty:
-        print(f"[INFO] Pedido {pedido} não tem GRAMPO. Pulando.")
-        continue
-    grampos[['Bitola', 'Abertura', 'Comp.', 'Mod.']] = grampos['Descrição'].apply(parse_description)
-    grampos['Mat.'] = grampos['Bitola'].map(materiais)
+        ordem_prod = pd.DataFrame(data, columns=["Produto", "Descrição", "Qtd."])
 
-    grampos = grampos.merge(
-        cortes[["Bitola", "Abertura", "Base", "Mod.", "mm"]],
-        on=["Bitola", "Abertura", "Mod."],
-        how="left"
-    )
+        cortes = pd.read_excel(excel_path)
+        cortes[["Bitola", "Abertura", "Base", "Mod."]] = cortes['Grampo'].str.split('x', expand=True)
+        cortes.drop(columns='Grampo', inplace=True)
+        cortes['mm'] = cortes['mm'].astype(int)
+        cortes['Abertura'] = cortes['Abertura'].astype(str).str.strip()
+        cortes['Bitola'] = cortes['Bitola'].str.strip()
+        cortes['Mod.'] = cortes['Mod.'].str.strip().str.upper()
+        cols = [col for col in cortes.columns if col != 'mm'] + ['mm']
+        cortes = cortes[cols]
 
-    grampos["Comp."] = pd.to_numeric(grampos["Comp."], errors="coerce")
-    grampos["Base"] = pd.to_numeric(grampos["Base"], errors="coerce")
-    grampos = grampos.dropna(subset=['mm', 'Base', 'Comp.'])
-    grampos["Corte"] = grampos["mm"] + 2 * (grampos["Comp."] - grampos["Base"])
-    grampos["Corte"] = grampos["Corte"].apply(round_to_5)
+        grampos = ordem_prod[ordem_prod['Descrição'].str.contains('GRAMPO', case=False, na=False)].copy()
+        if grampos.empty:
+            print(f"[INFO] Pedido {pedido} não tem GRAMPO. Pulando.")
+            continue
+        grampos[['Bitola', 'Abertura', 'Comp.', 'Mod.']] = grampos['Descrição'].apply(parse_description)
+        grampos['Mat.'] = grampos['Bitola'].map(materiais)
 
-    output_columns = ["Produto", "Mat.", "Descrição", "Qtd.", "Corte", "Bitola", "Abertura", "Mod."]
-    grampos = grampos[output_columns]
-    grampos = grampos.assign(Produzido="")
-    grampos = grampos.sort_values(by="Corte", ascending=False)
-    total_planejado = int(grampos["Qtd."].sum())
+        grampos = grampos.merge(
+            cortes[["Bitola", "Abertura", "Base", "Mod.", "mm"]],
+            on=["Bitola", "Abertura", "Mod."],
+            how="left"
+        )
 
-    styles = build_styles()
+        grampos["Comp."] = pd.to_numeric(grampos["Comp."], errors="coerce")
+        grampos["Base"] = pd.to_numeric(grampos["Base"], errors="coerce")
+        grampos = grampos.dropna(subset=['mm', 'Base', 'Comp.'])
+        grampos["Corte"] = grampos["mm"] + 2 * (grampos["Comp."] - grampos["Base"])
+        grampos["Corte"] = grampos["Corte"].apply(round_to_5)
 
-    header_col_widths = [60, 50, 220, 60, 60]  # sum = 450
-    table_col_widths = [60, 50, 200, 45, 45, 50] # Sum must be 450
-    conference_col_widths = [150, 150, 150]
+        output_columns = ["Produto", "Mat.", "Descrição", "Qtd.", "Corte", "Bitola", "Abertura", "Mod."]
+        grampos = grampos[output_columns]
+        grampos = grampos.assign(Produzido="")
+        grampos = grampos.sort_values(by="Corte", ascending=False)
+        total_planejado = int(grampos["Qtd."].sum())
 
-    elements = []
-    for via_key, via_nome in VIAS.items():
-
-        # Header
-        elements.append(build_op_header(client_name, pedido, via_nome, styles["header"], header_col_widths))
-        
-        # Via
-        elements.extend(build_operations_table(operation_grampo[via_key],styles))
-
-        # Table
-        elements.extend(build_items_tables(grampos, styles, table_col_widths))
-        if via_key == "conferencia":
-            elements.extend(build_conference_summary(total_planejado, styles, conference_col_widths))
-        
-        elements.append(PageBreak())
+        styles = build_styles()
 
 
-    safe_client_name = clean_client_name(client_name or "Unknown")
-    output_pdf_path = output_dir / f"OP Grampo - {pedido} - {safe_client_name}.pdf"
-    pdf = SimpleDocTemplate(str(output_pdf_path), pagesize=A4, leftMargin=15*mm, rightMargin=15*mm, topMargin=15*mm, bottomMargin=15*mm)
-    pdf.build(elements)
-    print(f"Data saved to {output_pdf_path}")
+        elements = []
+        for via_key, via_nome in VIAS.items():
+
+            # Header
+            elements.append(build_op_header(client_name, pedido, via_nome, styles["header"], header_col_widths))
+
+            # Via
+            elements.extend(build_operations_table(operation_grampo[via_key],styles))
+
+            # Table
+            elements.extend(build_items_tables(grampos, styles, table_col_widths))
+            if via_key == "conferencia":
+                elements.extend(build_conference_summary(total_planejado, styles, conference_col_widths))
+
+            elements.append(PageBreak())
+
+
+        safe_client_name = clean_client_name(client_name or "Unknown")
+        output_pdf_path = output_dir / f"OP Grampo - {pedido} - {safe_client_name}.pdf"
+        pdf = SimpleDocTemplate(str(output_pdf_path), pagesize=A4, leftMargin=15*mm, rightMargin=15*mm, topMargin=15*mm, bottomMargin=15*mm)
+        pdf.build(elements)
+        print(f"Data saved to {output_pdf_path}")
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:
+        print("\nFATAL ERROR")
+        print(e)
+        input("\nPress ENTER to exit...")
