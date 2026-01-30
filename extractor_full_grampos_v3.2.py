@@ -28,11 +28,11 @@ def draw_checkbox(size=8):
 def split_operations(operations, min_cols=3):
     total = len(operations)
 
-    # Cabe tudo em uma linha
+    # If it fits in a line
     if total <= min_cols:
         return [operations], min_cols
 
-    # Precisa de duas linhas
+    # Needs two lines
     cols = max(min_cols, (total + 1) // 2)
     row1 = operations[:cols]
     row2 = operations[cols:]
@@ -74,7 +74,7 @@ def build_styles():
     }
 
 
-def build_op_header(client_name: str, pedido: str, via_nome: str, header_style: ParagraphStyle, col_widhts: list):
+def build_op_header(client_name: str, order: str, copy_name: str, header_style: ParagraphStyle, col_widhts: list):
  
     via_style = ParagraphStyle(name="ViaStyle", parent=header_style, fontName="Helvetica-Bold", fontSize=9, alignment=1)
     current_date = datetime.now().strftime("%d/%m/%y")
@@ -85,10 +85,10 @@ def build_op_header(client_name: str, pedido: str, via_nome: str, header_style: 
             Paragraph("Cliente:", header_style),
             Paragraph(client_name or "Unknown", header_style),
             Paragraph("OP/Pedido:", header_style),
-            Paragraph(pedido or "Unknown", header_style),
+            Paragraph(order or "Unknown", header_style),
         ],
         [
-            Paragraph(f"VIA: {via_nome}", via_style),
+            Paragraph(f"VIA: {copy_name}", via_style),
             "", "", "", ""
         ]
     ]
@@ -216,9 +216,9 @@ def build_items_tables(ubolts, styles, table_col_widths):
 
     return elements
 
-def build_conference_summary(total_planejado, styles, col_widths):
+def build_conference_summary(total_planned, styles, col_widths):
     table_data = [[
-        Paragraph(f"<b>Planejado:</b> {total_planejado}", styles["cell"]),
+        Paragraph(f"<b>Planejado:</b> {total_planned}", styles["cell"]),
         Paragraph("<b>Produzido:</b> ____________", styles["cell"]),
         Paragraph("<b>Refugado:</b> ____________", styles["cell"]),
     ]]
@@ -268,16 +268,16 @@ def clean_client_name(name):
     name = name.strip()
     return name
 
-pad_romaneio = r'^\d+\s+\d+\s+(\d+)\s+(.*?)\s+(\d{1,3}(?:,\d{1,4})?)$'
-pad_orcamento = r'^\d+\s+(\d+)\s+(GRAMPO.*?)\s+PC\s+(\d{1,3}(?:,\d{1,4})?)(?:\s+.*)?$'
+packing_list_regex = r'^\d+\s+\d+\s+(\d+)\s+(.*?)\s+(\d{1,3}(?:,\d{1,4})?)$'
+order_estimate_regex = r'^\d+\s+(\d+)\s+(GRAMPO.*?)\s+PC\s+(\d{1,3}(?:,\d{1,4})?)(?:\s+.*)?$'
 
-materiais  = {
+materials  = {
     "M 30": "?", "M 27": "?", "M 24": "?", "7/8\"": "?", "M 22": "?",
     "M 20": "?", "3/4\"": "?", "M 18": "?", "5/8\"": "?", "5/8\" UNC": "?", "9/16\"": "?",
     "1/2\"": "?"
 }
 
-operation_grampo = {
+ubolt_operations = {
     "preparacao": [
         "Corte",
         "Chanfro",
@@ -298,7 +298,7 @@ operation_grampo = {
     ]
 }
 
-VIAS = {
+COPIES = {
     "preparacao": "CORTE - CHANFRO - LAMINAÇÃO",
     "dobra": "AMASSADO - DOBRA - MARCAÇÃO",
     "conferencia": "CONFERÊNCIA"
@@ -327,7 +327,7 @@ def main():
     output_dir.mkdir(exist_ok=True)
 
     for input_file in pdf_files:
-        romaneio = input_file.stem
+        # packing_list = input_file.stem <- think about including this for error messages
 
         with pdfplumber.open(input_file) as pdf:
             all_text = ""
@@ -342,58 +342,58 @@ def main():
         lines = all_text.split('\n')
 
         client_name = None
-        pedido = None
-        pedido_values = set()
+        order = None
+        order_values = set()
 
         for line in lines:
             if match := re.search(r'Cliente:\s*(.+?)(?:\s*\(\d+\)|$)', line):
                 client_name = match.group(1).strip()
             if match := re.search(r'(?i)pedido\s*nº:\s*(\d+)\s*data:', line, re.IGNORECASE):
-                pedido = match.group(1)
-            elif match := re.search(pad_romaneio, line):
-                pedido_values.add(line.split()[0])
-            elif match := re.search(pad_orcamento, line):
-                pedido_values.add(line.split()[0])
+                order = match.group(1)
+            elif match := re.search(packing_list_regex, line):
+                order_values.add(line.split()[0])
+            elif match := re.search(order_estimate_regex, line):
+                order_values.add(line.split()[0])
 
-        if not pedido:
-            pedido = list(pedido_values)[0] if pedido_values else "Unknown"
+        if not order:
+            order = list(order_values)[0] if order_values else "Unknown"
         data = []
         for page_num, page_lines in lines_by_page:
             for line in page_lines:
-                if match := re.search(pad_romaneio, line):
-                    produto = match.group(1)
-                    descricao = match.group(2).strip()
-                    quantidade = match.group(3).replace(',', '.')
-                    data.append([produto, descricao, float(quantidade)])
-                elif match := re.search(pad_orcamento, line):
-                    produto = match.group(1)
-                    descricao = match.group(2).strip()
-                    quantidade = match.group(3).replace(',', '.')
-                    data.append([produto, descricao, float(quantidade)])
+                if match := re.search(packing_list_regex, line):
+                    product = match.group(1)
+                    description = match.group(2).strip()
+                    quantity = match.group(3).replace(',', '.')
+                    data.append([product, description, float(quantity)])
+                elif match := re.search(order_estimate_regex, line):
+                    product = match.group(1)
+                    description = match.group(2).strip()
+                    quantity = match.group(3).replace(',', '.')
+                    data.append([product, description, float(quantity)])
 
-        print(f"Gerando OP {pedido} - Cliente: {client_name}")
+        print(f"Gerando OP {order} - Cliente: {client_name}")
 
-        ordem_prod = pd.DataFrame(data, columns=["Produto", "Descrição", "Qtd."])
+        production_order = pd.DataFrame(data, columns=["Produto", "Descrição", "Qtd."])
 
-        cortes = pd.read_excel(excel_path)
-        cortes[["Bitola", "Abertura", "Base", "Mod."]] = cortes['Grampo'].str.split('x', expand=True)
-        cortes.drop(columns='Grampo', inplace=True)
-        cortes['mm'] = cortes['mm'].astype(int)
-        cortes['Abertura'] = cortes['Abertura'].astype(str).str.strip()
-        cortes['Bitola'] = cortes['Bitola'].str.strip()
-        cortes['Mod.'] = cortes['Mod.'].str.strip().str.upper()
-        cols = [col for col in cortes.columns if col != 'mm'] + ['mm']
-        cortes = cortes[cols]
+        cut_sizes = pd.read_excel(excel_path)
+        cut_sizes[["Bitola", "Abertura", "Base", "Mod."]] = cut_sizes['Grampo'].str.split('x', expand=True)
+        cut_sizes.drop(columns='Grampo', inplace=True)
+        cut_sizes['mm'] = cut_sizes['mm'].astype(int)
+        cut_sizes['Abertura'] = cut_sizes['Abertura'].astype(str).str.strip()
+        cut_sizes['Bitola'] = cut_sizes['Bitola'].str.strip()
+        cut_sizes['Mod.'] = cut_sizes['Mod.'].str.strip().str.upper()
+        cols = [col for col in cut_sizes.columns if col != 'mm'] + ['mm']
+        cut_sizes = cut_sizes[cols]
 
-        ubolts = ordem_prod[ordem_prod['Descrição'].str.contains('GRAMPO', case=False, na=False)].copy()
+        ubolts = production_order[production_order['Descrição'].str.contains('GRAMPO', case=False, na=False)].copy()
         if ubolts.empty:
-            print(f"[INFO] Pedido {pedido} não tem GRAMPO. Pulando.")
+            print(f"[INFO] Pedido {order} não tem GRAMPO. Pulando.")
             continue
         ubolts[['Bitola', 'Abertura', 'Comp.', 'Mod.']] = ubolts['Descrição'].apply(parse_description)
-        ubolts['Mat.'] = ubolts['Bitola'].map(materiais)
+        ubolts['Mat.'] = ubolts['Bitola'].map(materials)
 
         ubolts = ubolts.merge(
-            cortes[["Bitola", "Abertura", "Base", "Mod.", "mm"]],
+            cut_sizes[["Bitola", "Abertura", "Base", "Mod.", "mm"]],
             on=["Bitola", "Abertura", "Mod."],
             how="left"
         )
@@ -408,30 +408,30 @@ def main():
         ubolts = ubolts[output_columns]
         ubolts = ubolts.assign(Produzido="")
         ubolts = ubolts.sort_values(by="Corte", ascending=False)
-        total_planejado = int(ubolts["Qtd."].sum())
+        total_planned = int(ubolts["Qtd."].sum())
 
         styles = build_styles()
 
 
         elements = []
-        for via_key, via_nome in VIAS.items():
+        for copy_key, copy_name in COPIES.items():
 
             # Header
-            elements.append(build_op_header(client_name, pedido, via_nome, styles["header"], header_col_widths))
+            elements.append(build_op_header(client_name, order, copy_name, styles["header"], header_col_widths))
 
-            # Via
-            elements.extend(build_operations_table(operation_grampo[via_key],styles))
+            # Copy
+            elements.extend(build_operations_table(ubolt_operations[copy_key],styles))
 
             # Table
             elements.extend(build_items_tables(ubolts, styles, table_col_widths))
-            if via_key == "conferencia":
-                elements.extend(build_conference_summary(total_planejado, styles, conference_col_widths))
+            if copy_key == "conferencia":
+                elements.extend(build_conference_summary(total_planned, styles, conference_col_widths))
 
             elements.append(PageBreak())
 
 
         safe_client_name = clean_client_name(client_name or "Unknown")
-        output_pdf_path = output_dir / f"OP Grampo - {pedido} - {safe_client_name}.pdf"
+        output_pdf_path = output_dir / f"OP Grampo - {order} - {safe_client_name}.pdf"
         pdf = SimpleDocTemplate(str(output_pdf_path), pagesize=A4, leftMargin=15*mm, rightMargin=15*mm, topMargin=15*mm, bottomMargin=15*mm)
         pdf.build(elements)
         print(f"Data saved to {output_pdf_path}")
