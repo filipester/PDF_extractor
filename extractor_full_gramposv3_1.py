@@ -1,5 +1,3 @@
-# version 3.0 - stable
-
 import sys
 import pdfplumber
 import pandas as pd

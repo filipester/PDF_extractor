@@ -39,7 +39,6 @@ def split_operations(operations, min_cols=3):
 
     return [row1, row2], cols
 
-
 def build_styles():
     styles = getSampleStyleSheet()
 
@@ -72,7 +71,6 @@ def build_styles():
             alignment=1
         )
     }
-
 
 def build_op_header(client_name: str, pedido: str, via_nome: str, header_style: ParagraphStyle, col_widhts: list):
  
@@ -150,9 +148,6 @@ def build_operations_table(operations, styles):
     elements.append(Spacer(1, 4 * mm))
 
     return elements
-
-
-
 
 def build_items_tables(grampos, styles, table_col_widths):
     elements = []
@@ -232,7 +227,6 @@ def build_conference_summary(total_planejado, styles, col_widths):
     ]))
 
     return [Spacer(1, 6 * mm), table]
-
 
 def parse_description(desc):
     pattern = r'(M\s?\d+|\d+/\d+"?)\s*[xX]\s*(\d+)\s*[xX]\s*(\d+)(?:\s+([A-Z]+))?(.*)'
