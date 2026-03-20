@@ -148,8 +148,7 @@ def generate_pdf(client_name, order, ubolts, total_planned, output_dir):
 
         # Table
         elements.extend(build_items_tables(ubolts, styles, table_col_widths))
-        if copy_key == "conferencia":
-            elements.extend(build_conference_summary(total_planned, styles, conference_col_widths))
+        elements.extend(build_conference_summary(total_planned, styles, conference_col_widths))
 
         elements.append(PageBreak())
 
