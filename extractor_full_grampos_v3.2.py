@@ -1,4 +1,4 @@
-# version 3.2 - unstable
+# version 3.2 - stable
 
 import sys
 import pdfplumber
@@ -14,6 +14,150 @@ from reportlab.lib.units import mm
 
 def round_to_5(x):
     return x - (x % 5)
+
+def extract_data(pdf_path):
+
+    client_name = None
+    order = None
+    order_values = set()
+    data = []
+    packing_list_regex = r'^\d+\s+\d+\s+(\d+)\s+(.*?)\s+(\d{1,3}(?:,\d{1,4})?)$'
+    order_estimate_regex = r'^\d+\s+(\d+)\s+(GRAMPO.*?)\s+PC\s+(\d{1,3}(?:,\d{1,4})?)(?:\s+.*)?$'
+
+    with pdfplumber.open(pdf_path) as pdf:
+        all_text = ""
+        lines_by_page = []
+        for page_num, page in enumerate(pdf.pages, 1):
+            page_text = page.extract_text()
+            if page_text:
+                page_lines = page_text.split('\n')
+                lines_by_page.append((page_num, page_lines))
+                all_text += page_text + "\n"
+
+    lines = all_text.split('\n')
+
+    for line in lines:
+        if match := re.search(r'Cliente:\s*(.+?)(?:\s*\(\d+\)|$)', line):
+            client_name = match.group(1).strip()
+        if match := re.search(r'(?i)pedido\s*nº:\s*(\d+)\s*data:', line, re.IGNORECASE):
+            order = match.group(1)
+        elif match := re.search(packing_list_regex, line):
+            order_values.add(line.split()[0])
+        elif match := re.search(order_estimate_regex, line):
+            order_values.add(line.split()[0])
+
+    if not order:
+        order = list(order_values)[0] if order_values else "Unknown"
+        
+    for page_num, page_lines in lines_by_page:
+        for line in page_lines:
+            if match := re.search(packing_list_regex, line):
+                product = match.group(1)
+                description = match.group(2).strip()
+                quantity = match.group(3).replace(',', '.')
+                data.append([product, description, float(quantity)])
+            elif match := re.search(order_estimate_regex, line):
+                product = match.group(1)
+                description = match.group(2).strip()
+                quantity = match.group(3).replace(',', '.')
+                data.append([product, description, float(quantity)])
+    
+    return client_name, order, data
+
+def process_ubolts(data, excel_path):
+    materials  = {
+    "M 30": "?", "M 27": "?", "M 24": "?", "7/8\"": "?", "M 22": "?",
+    "M 20": "?", "3/4\"": "?", "M 18": "?", "5/8\"": "?", "5/8\" UNC": "?", "9/16\"": "?",
+    "1/2\"": "?"
+    }
+    # get cut sizes from excel data base
+    cut_sizes = pd.read_excel(excel_path)
+    cut_sizes[["Bitola", "Abertura", "Base", "Mod."]] = cut_sizes['Grampo'].str.split('x', expand=True)
+    cut_sizes.drop(columns='Grampo', inplace=True)
+    cut_sizes['mm'] = cut_sizes['mm'].astype(int)
+    cut_sizes['Abertura'] = cut_sizes['Abertura'].astype(str).str.strip()
+    cut_sizes['Bitola'] = cut_sizes['Bitola'].str.strip()
+    cut_sizes['Mod.'] = cut_sizes['Mod.'].str.strip().str.upper()
+    cols = [col for col in cut_sizes.columns if col != 'mm'] + ['mm']
+    cut_sizes = cut_sizes[cols]
+
+    # merge data frames and calculate lenghts
+    production_order = pd.DataFrame(data, columns=["Produto", "Descrição", "Qtd."])
+    ubolts = production_order[production_order['Descrição'].str.contains('GRAMPO', case=False, na=False)].copy()
+    if ubolts.empty:
+        return None, None
+    ubolts[['Bitola', 'Abertura', 'Comp.', 'Mod.']] = ubolts['Descrição'].apply(parse_description)
+    ubolts['Mat.'] = ubolts['Bitola'].map(materials)
+
+    ubolts = ubolts.merge(cut_sizes[["Bitola", "Abertura", "Base", "Mod.", "mm"]],on=["Bitola", "Abertura", "Mod."],how="left")
+
+    ubolts["Comp."] = pd.to_numeric(ubolts["Comp."], errors="coerce")
+    ubolts["Base"] = pd.to_numeric(ubolts["Base"], errors="coerce")
+    ubolts = ubolts.dropna(subset=['mm', 'Base', 'Comp.'])
+    ubolts["Corte"] = ubolts["mm"] + 2 * (ubolts["Comp."] - ubolts["Base"])
+    ubolts["Corte"] = ubolts["Corte"].apply(round_to_5)
+
+    output_columns = ["Produto", "Mat.", "Descrição", "Qtd.", "Corte", "Bitola", "Abertura", "Mod."]
+    ubolts = ubolts[output_columns]
+    ubolts = ubolts.assign(Produzido="")
+    ubolts = ubolts.sort_values(by="Corte", ascending=False)
+    total_planned = int(ubolts["Qtd."].sum())
+    return ubolts, total_planned
+
+def generate_pdf(client_name, order, ubolts, total_planned, output_dir):
+    ubolt_operations = {
+        "preparacao": [
+            "Corte",
+            "Chanfro",
+            "Laminação"
+        ],
+        "dobra": [
+            "Amassamento (Mod. A)",
+            "Dobra",
+            "Marcação / Enegrecimento"
+        ],
+        "conferencia": [
+            "Corte",
+            "Chanfro",
+            "Laminação",
+            "Amassamento (Mod. A)",
+            "Dobra",
+            "Marcação / Enegrecimento"
+        ]
+    }
+    COPIES = {
+        "preparacao": "CORTE - CHANFRO - LAMINAÇÃO",
+        "dobra": "AMASSADO - DOBRA - MARCAÇÃO",
+        "conferencia": "CONFERÊNCIA"
+    }
+
+    # HEADERS (MUST SUM 450)
+    header_col_widths = [60, 50, 220, 60, 60]
+    table_col_widths = [60, 50, 200, 45, 45, 50]
+    conference_col_widths = [150, 150, 150]
+    
+    styles = build_styles()
+    elements = []
+    for copy_key, copy_name in COPIES.items():
+
+        # Header
+        elements.append(build_op_header(client_name, order, copy_name, styles["header"], header_col_widths))
+
+        # Copy
+        elements.extend(build_operations_table(ubolt_operations[copy_key],styles))
+
+        # Table
+        elements.extend(build_items_tables(ubolts, styles, table_col_widths))
+        if copy_key == "conferencia":
+            elements.extend(build_conference_summary(total_planned, styles, conference_col_widths))
+
+        elements.append(PageBreak())
+
+    safe_client_name = clean_client_name(client_name or "Unknown")
+    output_pdf_path = output_dir / f"OP Grampo - {order} - {safe_client_name}.pdf"
+    pdf = SimpleDocTemplate(str(output_pdf_path), pagesize=A4, leftMargin=15*mm, rightMargin=15*mm, topMargin=15*mm, bottomMargin=15*mm)
+    pdf.build(elements)
+    return output_pdf_path
 
 def draw_checkbox(size=8):
     return Table(
@@ -38,7 +182,6 @@ def split_operations(operations, min_cols=3):
     row2 = operations[cols:]
 
     return [row1, row2], cols
-
 
 def build_styles():
     styles = getSampleStyleSheet()
@@ -72,7 +215,6 @@ def build_styles():
             alignment=1
         )
     }
-
 
 def build_op_header(client_name: str, order: str, copy_name: str, header_style: ParagraphStyle, col_widhts: list):
  
@@ -150,9 +292,6 @@ def build_operations_table(operations, styles):
     elements.append(Spacer(1, 4 * mm))
 
     return elements
-
-
-
 
 def build_items_tables(ubolts, styles, table_col_widths):
     elements = []
@@ -233,7 +372,6 @@ def build_conference_summary(total_planned, styles, col_widths):
 
     return [Spacer(1, 6 * mm), table]
 
-
 def parse_description(desc):
     pattern = r'(M\s?\d+|\d+/\d+"?)\s*[xX]\s*(\d+)\s*[xX]\s*(\d+)(?:\s+([A-Z]+))?(.*)'
     try:
@@ -268,45 +406,6 @@ def clean_client_name(name):
     name = name.strip()
     return name
 
-packing_list_regex = r'^\d+\s+\d+\s+(\d+)\s+(.*?)\s+(\d{1,3}(?:,\d{1,4})?)$'
-order_estimate_regex = r'^\d+\s+(\d+)\s+(GRAMPO.*?)\s+PC\s+(\d{1,3}(?:,\d{1,4})?)(?:\s+.*)?$'
-
-materials  = {
-    "M 30": "?", "M 27": "?", "M 24": "?", "7/8\"": "?", "M 22": "?",
-    "M 20": "?", "3/4\"": "?", "M 18": "?", "5/8\"": "?", "5/8\" UNC": "?", "9/16\"": "?",
-    "1/2\"": "?"
-}
-
-ubolt_operations = {
-    "preparacao": [
-        "Corte",
-        "Chanfro",
-        "Laminação"
-    ],
-    "dobra": [
-        "Amassamento (Mod. A)",
-        "Dobra",
-        "Marcação / Enegrecimento"
-    ],
-    "conferencia": [
-        "Corte",
-        "Chanfro",
-        "Laminação",
-        "Amassamento (Mod. A)",
-        "Dobra",
-        "Marcação / Enegrecimento"
-    ]
-}
-
-COPIES = {
-    "preparacao": "CORTE - CHANFRO - LAMINAÇÃO",
-    "dobra": "AMASSADO - DOBRA - MARCAÇÃO",
-    "conferencia": "CONFERÊNCIA"
-}
-# HEADERS (MUST SUM 450)
-header_col_widths = [60, 50, 220, 60, 60]
-table_col_widths = [60, 50, 200, 45, 45, 50]
-conference_col_widths = [150, 150, 150]
 
 def main():
     if getattr(sys, 'frozen', False):
@@ -328,112 +427,14 @@ def main():
 
     for input_file in pdf_files:
         # packing_list = input_file.stem <- think about including this for error messages
+        client_name, order, data = extract_data(input_file)
+        ubolts, total_planned = process_ubolts(data, excel_path)
 
-        with pdfplumber.open(input_file) as pdf:
-            all_text = ""
-            lines_by_page = []
-            for page_num, page in enumerate(pdf.pages, 1):
-                page_text = page.extract_text()
-                if page_text:
-                    page_lines = page_text.split('\n')
-                    lines_by_page.append((page_num, page_lines))
-                    all_text += page_text + "\n"
-
-        lines = all_text.split('\n')
-
-        client_name = None
-        order = None
-        order_values = set()
-
-        for line in lines:
-            if match := re.search(r'Cliente:\s*(.+?)(?:\s*\(\d+\)|$)', line):
-                client_name = match.group(1).strip()
-            if match := re.search(r'(?i)pedido\s*nº:\s*(\d+)\s*data:', line, re.IGNORECASE):
-                order = match.group(1)
-            elif match := re.search(packing_list_regex, line):
-                order_values.add(line.split()[0])
-            elif match := re.search(order_estimate_regex, line):
-                order_values.add(line.split()[0])
-
-        if not order:
-            order = list(order_values)[0] if order_values else "Unknown"
-        data = []
-        for page_num, page_lines in lines_by_page:
-            for line in page_lines:
-                if match := re.search(packing_list_regex, line):
-                    product = match.group(1)
-                    description = match.group(2).strip()
-                    quantity = match.group(3).replace(',', '.')
-                    data.append([product, description, float(quantity)])
-                elif match := re.search(order_estimate_regex, line):
-                    product = match.group(1)
-                    description = match.group(2).strip()
-                    quantity = match.group(3).replace(',', '.')
-                    data.append([product, description, float(quantity)])
-
-        print(f"Gerando OP {order} - Cliente: {client_name}")
-
-        production_order = pd.DataFrame(data, columns=["Produto", "Descrição", "Qtd."])
-
-        cut_sizes = pd.read_excel(excel_path)
-        cut_sizes[["Bitola", "Abertura", "Base", "Mod."]] = cut_sizes['Grampo'].str.split('x', expand=True)
-        cut_sizes.drop(columns='Grampo', inplace=True)
-        cut_sizes['mm'] = cut_sizes['mm'].astype(int)
-        cut_sizes['Abertura'] = cut_sizes['Abertura'].astype(str).str.strip()
-        cut_sizes['Bitola'] = cut_sizes['Bitola'].str.strip()
-        cut_sizes['Mod.'] = cut_sizes['Mod.'].str.strip().str.upper()
-        cols = [col for col in cut_sizes.columns if col != 'mm'] + ['mm']
-        cut_sizes = cut_sizes[cols]
-
-        ubolts = production_order[production_order['Descrição'].str.contains('GRAMPO', case=False, na=False)].copy()
-        if ubolts.empty:
+        if ubolts is None:
             print(f"[INFO] Pedido {order} não tem GRAMPO. Pulando.")
             continue
-        ubolts[['Bitola', 'Abertura', 'Comp.', 'Mod.']] = ubolts['Descrição'].apply(parse_description)
-        ubolts['Mat.'] = ubolts['Bitola'].map(materials)
-
-        ubolts = ubolts.merge(
-            cut_sizes[["Bitola", "Abertura", "Base", "Mod.", "mm"]],
-            on=["Bitola", "Abertura", "Mod."],
-            how="left"
-        )
-
-        ubolts["Comp."] = pd.to_numeric(ubolts["Comp."], errors="coerce")
-        ubolts["Base"] = pd.to_numeric(ubolts["Base"], errors="coerce")
-        ubolts = ubolts.dropna(subset=['mm', 'Base', 'Comp.'])
-        ubolts["Corte"] = ubolts["mm"] + 2 * (ubolts["Comp."] - ubolts["Base"])
-        ubolts["Corte"] = ubolts["Corte"].apply(round_to_5)
-
-        output_columns = ["Produto", "Mat.", "Descrição", "Qtd.", "Corte", "Bitola", "Abertura", "Mod."]
-        ubolts = ubolts[output_columns]
-        ubolts = ubolts.assign(Produzido="")
-        ubolts = ubolts.sort_values(by="Corte", ascending=False)
-        total_planned = int(ubolts["Qtd."].sum())
-
-        styles = build_styles()
-
-
-        elements = []
-        for copy_key, copy_name in COPIES.items():
-
-            # Header
-            elements.append(build_op_header(client_name, order, copy_name, styles["header"], header_col_widths))
-
-            # Copy
-            elements.extend(build_operations_table(ubolt_operations[copy_key],styles))
-
-            # Table
-            elements.extend(build_items_tables(ubolts, styles, table_col_widths))
-            if copy_key == "conferencia":
-                elements.extend(build_conference_summary(total_planned, styles, conference_col_widths))
-
-            elements.append(PageBreak())
-
-
-        safe_client_name = clean_client_name(client_name or "Unknown")
-        output_pdf_path = output_dir / f"OP Grampo - {order} - {safe_client_name}.pdf"
-        pdf = SimpleDocTemplate(str(output_pdf_path), pagesize=A4, leftMargin=15*mm, rightMargin=15*mm, topMargin=15*mm, bottomMargin=15*mm)
-        pdf.build(elements)
+        
+        output_pdf_path = generate_pdf(client_name, order, ubolts, total_planned, output_dir)
         print(f"Data saved to {output_pdf_path}")
 
 if __name__ == "__main__":
