@@ -405,11 +405,10 @@ def clean_client_name(name):
     name = name.strip()
     return name
 
-
 def main():
     if getattr(sys, 'frozen', False):
         # Running as a bundled executable
-        base_path = Path(sys._MEIPASS)
+        base_path = Path(sys._MEIPASS) #type: ignore
         script_dir = Path(sys.executable).parent
     else:
         # Running as a script
