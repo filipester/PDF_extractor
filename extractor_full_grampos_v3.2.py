@@ -416,7 +416,7 @@ def main():
         script_dir = Path(__file__).parent
 
     pdf_files = list(script_dir.glob("*.pdf"))
-    excel_path = base_path / "cortes_grampo.xlsx"
+    excel_path = base_path / "Base de dados" / "cortes_grampo.xlsx"
     if not pdf_files:
         raise FileNotFoundError("No PDF file found in the application folder.")
 
