@@ -10,16 +10,10 @@ from reportlab.lib import colors
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import mm
 
-# def round_to_5(x):
-#     return x - (x % 5)
-
-
 ### DECIDIR COMO USAR A TABELA, SE POR CÓDIGO OU SE POR DESCRIÇÃO
 ### REFAZER OS PADRÕES, USAR AS CARACTERISTICAS NECESSÁRIAS
 ### AJUSTAR O MERGE
 ### AJUSTAR SAIDA DA TABELA
-
-
 
 def parse_description(desc):
     pattern = r'(M\s?\d+|\d+/\d+"?)\s*[xX]\s*(\d+)\s*[xX]\s*(\d+)(?:\s+([A-Z]{1,2}))?(.*)'
