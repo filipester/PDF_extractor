@@ -1,0 +1,332 @@
+# Shared, family-agnostic building blocks for OP (production order) generation.
+# Moved out of extractor_full_grampos_v3.2.py / extractor_pino_centro.py, which had
+# byte-identical copies of everything in this file.
+
+import re
+from datetime import datetime
+
+import pdfplumber
+from reportlab.lib.pagesizes import A4
+from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, PageBreak
+from reportlab.lib import colors
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.units import mm
+
+# HEADERS (MUST SUM 450)
+HEADER_COL_WIDTHS = [60, 50, 220, 60, 60]
+CONFERENCE_COL_WIDTHS = [150, 150, 150]
+
+
+def round_to_5(x):
+    return x - (x % 5)
+
+
+def clean_client_name(name):
+    # Remove anything in parentheses
+    name = re.sub(r'\s*\(.*?\)', '', name)
+    # Remove "Cód.:" and following numbers
+    name = re.sub(r'Cód\.:?\s*\d+', '', name, flags=re.IGNORECASE)
+    # Remove forbidden filename characters and punctuation (commas, dots)
+    name = re.sub(r'[\\/*?:"<>|,\.]', '', name)
+    # Remove extra spaces
+    name = name.strip()
+    return name
+
+
+def extract_data(pdf_path, family_keywords):
+    client_name = None
+    order = None
+    order_values = set()
+    data = []
+    packing_list_regex = r'^\d+\s+\d+\s+(\d+)\s+(.*?)\s+(\d{1,3}(?:,\d{1,4})?)$'
+    keyword_alt = "|".join(re.escape(k) for k in family_keywords)
+    order_estimate_regex = rf'^\d+\s+(\d+)\s+((?:{keyword_alt}).*?)\s+PC\s+(\d{{1,3}}(?:,\d{{1,4}})?)(?:\s+.*)?$'
+
+    with pdfplumber.open(pdf_path) as pdf:
+        all_text = ""
+        lines_by_page = []
+        for page_num, page in enumerate(pdf.pages, 1):
+            page_text = page.extract_text()
+            if page_text:
+                page_lines = page_text.split('\n')
+                lines_by_page.append((page_num, page_lines))
+                all_text += page_text + "\n"
+
+    lines = all_text.split('\n')
+
+    for line in lines:
+        if match := re.search(r'Cliente:\s*(.+?)(?:\s*\(\d+\)|$)', line):
+            client_name = match.group(1).strip()
+        if match := re.search(r'(?i)pedido\s*nº:\s*(\d+)\s*data:', line, re.IGNORECASE):
+            order = match.group(1)
+        elif match := re.search(packing_list_regex, line):
+            order_values.add(line.split()[0])
+        elif match := re.search(order_estimate_regex, line):
+            order_values.add(line.split()[0])
+
+    if not order:
+        order = list(order_values)[0] if order_values else "Unknown"
+
+    for page_num, page_lines in lines_by_page:
+        for line in page_lines:
+            if match := re.search(packing_list_regex, line):
+                product = match.group(1)
+                description = match.group(2).strip()
+                quantity = match.group(3).replace(',', '.')
+                data.append([product, description, float(quantity)])
+            elif match := re.search(order_estimate_regex, line):
+                product = match.group(1)
+                description = match.group(2).strip()
+                quantity = match.group(3).replace(',', '.')
+                data.append([product, description, float(quantity)])
+
+    return client_name, order, data
+
+
+def draw_checkbox(size=8):
+    return Table(
+        [[""]],
+        colWidths=[size],
+        rowHeights=[size],
+        style=TableStyle([
+            ('GRID', (0, 0), (-1, -1), 0.75, colors.black),
+        ])
+    )
+
+
+def split_operations(operations, min_cols=3):
+    total = len(operations)
+
+    # If it fits in a line
+    if total <= min_cols:
+        return [operations], min_cols
+
+    # Needs two lines
+    cols = max(min_cols, (total + 1) // 2)
+    row1 = operations[:cols]
+    row2 = operations[cols:]
+
+    return [row1, row2], cols
+
+
+def build_styles():
+    styles = getSampleStyleSheet()
+
+    return {
+        "header": ParagraphStyle(
+            name="Header",
+            parent=styles["Normal"],
+            fontSize=8,
+            leading=12,
+            fontName="Helvetica-Bold"
+        ),
+        "group": ParagraphStyle(
+            name="Group",
+            parent=styles["Normal"],
+            fontSize=8,
+            leading=12,
+            fontName="Helvetica-Bold"
+        ),
+        "cell": ParagraphStyle(
+            name="Cell",
+            parent=styles["Normal"],
+            fontSize=8,
+            leading=12
+        ),
+        "center": ParagraphStyle(
+            name="Center",
+            parent=styles["Normal"],
+            fontSize=8,
+            leading=12,
+            alignment=1
+        )
+    }
+
+
+def build_op_header(client_name: str, order: str, copy_name: str, header_style: ParagraphStyle, col_widhts: list):
+
+    via_style = ParagraphStyle(name="ViaStyle", parent=header_style, fontName="Helvetica-Bold", fontSize=9, alignment=1)
+    current_date = datetime.now().strftime("%d/%m/%y")
+
+    header_data = [
+        [
+            Paragraph(current_date, header_style),
+            Paragraph("Cliente:", header_style),
+            Paragraph(client_name or "Unknown", header_style),
+            Paragraph("OP/Pedido:", header_style),
+            Paragraph(order or "Unknown", header_style),
+        ],
+        [
+            Paragraph(f"VIA: {copy_name}", via_style),
+            "", "", "", ""
+        ]
+    ]
+
+    header_table = Table(header_data, colWidths=col_widhts)
+    header_table.setStyle(TableStyle([
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+
+        # VIA is a whole line
+        ('SPAN', (0, 1), (-1, 1)),
+        ('ALIGN', (0, 1), (-1, 1), 'CENTER'),
+    ]))
+
+    return header_table
+
+
+def build_operations_table(operations, styles):
+    elements = []
+
+    rows, cols = split_operations(operations, min_cols=3)
+
+    table_data = []
+
+    for row in rows:
+        padded = row + [""] * (cols - len(row))
+        row_cells = []
+
+        for op in padded:
+            if op:
+                cell = Table(
+                    [[
+                        draw_checkbox(8),
+                        Paragraph(op, styles["cell"])
+                    ]],
+                    colWidths=[14, None],
+                    style=TableStyle([
+                        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                        ('LEFTPADDING', (0, 0), (-1, -1), 4),
+                        ('RIGHTPADDING', (0, 0), (-1, -1), 4),
+                        ('TOPPADDING', (0, 0), (-1, -1), 2),
+                        ('BOTTOMPADDING', (0, 0), (-1, -1), 2),
+                    ])
+                )
+                row_cells.append(cell)
+            else:
+                row_cells.append("")
+
+        table_data.append(row_cells)
+
+    col_widths = [450 / cols] * cols
+
+    table = Table(table_data, colWidths=col_widths)
+    table.setStyle(TableStyle([
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+    ]))
+
+    elements.append(table)
+    elements.append(Spacer(1, 4 * mm))
+
+    return elements
+
+
+def _default_format(value):
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def build_items_tables(items_df, styles, table_col_widths, columns, group_by, group_label):
+    """Generic, family-agnostic item table builder.
+
+    columns: ordered list of (header_label, df_column_name, align, formatter)
+        align is "cell" or "center"; formatter is an optional callable(value) -> str,
+        defaults to _default_format when None.
+    group_by: list of column names to group rows under a section header.
+    group_label: callable(key_tuple) -> str, formats the section header text.
+    """
+    elements = []
+
+    grouped = items_df.groupby(group_by)
+
+    for key, group in grouped:
+        key_tuple = key if isinstance(key, tuple) else (key,)
+        header_text = group_label(key_tuple)
+
+        group_header = [[
+            Paragraph(
+                header_text,
+                ParagraphStyle(
+                    name='GroupCenter',
+                    parent=styles["group"],
+                    alignment=1
+                )
+            )
+        ]]
+        group_header_table = Table(
+            group_header,
+            colWidths=[sum(table_col_widths)]
+        )
+        group_header_table.setStyle(TableStyle([
+            ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+            ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
+        ]))
+
+        table_data = [[Paragraph(label, styles["group"]) for label, _, _, _ in columns]]
+
+        col_names = [col for _, col, _, _ in columns]
+        for _, row in group[col_names].iterrows():
+            cells = []
+            for _, col, align, formatter in columns:
+                fmt = formatter or _default_format
+                cells.append(Paragraph(fmt(row[col]), styles[align]))
+            table_data.append(cells)
+
+        group_table = Table(table_data, colWidths=table_col_widths)
+        table_style = [
+            ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+            ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
+        ]
+        for idx, (_, _, align, _) in enumerate(columns):
+            if align == "center":
+                table_style.append(('ALIGN', (idx, 1), (idx, -1), 'CENTER'))
+        group_table.setStyle(TableStyle(table_style))
+
+        elements.extend([
+            group_header_table,
+            group_table,
+            Spacer(1, 6 * mm)
+        ])
+
+    return elements
+
+
+def build_conference_summary(total_planned, styles, col_widths):
+    table_data = [[
+        Paragraph(f"<b>Planejado:</b> {total_planned}", styles["cell"]),
+        Paragraph("<b>Produzido:</b> ____________", styles["cell"]),
+        Paragraph("<b>Refugado:</b> ____________", styles["cell"]),
+    ]]
+
+    table = Table(table_data, colWidths=col_widths)
+    table.setStyle(TableStyle([
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+        ('LEFTPADDING', (0, 0), (-1, -1), 6),
+        ('RIGHTPADDING', (0, 0), (-1, -1), 6),
+    ]))
+
+    return [Spacer(1, 6 * mm), table]
+
+
+def generate_pdf(client_name, order, items_df, total_planned, output_dir, family_config):
+    styles = build_styles()
+    elements = []
+
+    for copy_key, copy_name in family_config.copies.items():
+        elements.append(build_op_header(client_name, order, copy_name, styles["header"], HEADER_COL_WIDTHS))
+        elements.extend(build_operations_table(family_config.operations[copy_key], styles))
+        elements.extend(build_items_tables(
+            items_df, styles, family_config.table_col_widths,
+            family_config.columns, family_config.group_by, family_config.group_label
+        ))
+        elements.extend(build_conference_summary(total_planned, styles, CONFERENCE_COL_WIDTHS))
+        elements.append(PageBreak())
+
+    safe_client_name = clean_client_name(client_name or "Unknown")
+    output_pdf_path = output_dir / f"{family_config.output_prefix} - {order} - {safe_client_name}.pdf"
+    pdf = SimpleDocTemplate(str(output_pdf_path), pagesize=A4, leftMargin=15*mm, rightMargin=15*mm, topMargin=15*mm, bottomMargin=15*mm)
+    pdf.build(elements)
+    return output_pdf_path

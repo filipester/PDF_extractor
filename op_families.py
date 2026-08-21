@@ -1,0 +1,310 @@
+# Registry of machined-part "families" for OP (production order) generation.
+#
+# Each FamilyConfig bundles everything extractor_ops.py needs to go from raw
+# extracted line items to a finished OP PDF for that part family: how to detect
+# and process matching lines, which reference file to look up cut lengths from,
+# and how the item table / operations checklist / copies ("vias") should look.
+
+import re
+from dataclasses import dataclass
+from typing import Callable, Optional
+
+import pandas as pd
+
+# ---------------------------------------------------------------------------
+# FamilyConfig
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class FamilyConfig:
+    key: str
+    label: str  # used in "Pedido X não tem <label>" skip messages
+    match_keywords: list  # substrings used to build the shared order-estimate-line
+    # regex in op_common.extract_data; process_fn does its own (often more
+    # specific) filtering on the description, e.g. "PINO DE CENTRO" vs "PINO BALAN"
+    reference_file: str  # filename under "Base de dados/"
+    process_fn: Callable  # (data, excel_path) -> (DataFrame | None, int | None)
+    columns: list  # (header_label, df_column, "cell"|"center", formatter|None)
+    group_by: list  # df column names to group the item table sections by
+    group_label: Callable  # (key_tuple) -> section header text
+    table_col_widths: list
+    operations: dict  # copy_key -> list of operation names
+    copies: dict  # copy_key -> "VIA" display name
+    output_prefix: str  # e.g. "OP Grampo"
+    output_dir_name: str  # e.g. "OPs de Grampos"
+
+
+# ---------------------------------------------------------------------------
+# GRAMPO (u-bolt) — moved verbatim from extractor_full_grampos_v3.2.py
+# ---------------------------------------------------------------------------
+
+_GRAMPO_MATERIALS = {
+    "M 30": "?", "M 27": "?", "M 24": "?", "7/8\"": "?", "M 22": "?",
+    "M 20": "?", "3/4\"": "?", "M 18": "?", "5/8\"": "?", "5/8\" UNC": "?", "9/16\"": "?",
+    "1/2\"": "?"
+}
+
+
+def _parse_grampo_description(desc):
+    pattern = r'(M\s?\d+|\d+/\d+"?)\s*[xX]\s*(\d+)\s*[xX]\s*(\d+)(?:\s+([A-Z]+))?(.*)'
+    try:
+        if pd.isna(desc) or not isinstance(desc, str) or not desc.strip():
+            return pd.Series([None, None, None, None])
+        match = re.search(pattern, desc, re.IGNORECASE)
+        if match:
+            gauge = match.group(1).strip()
+            width = match.group(2).strip()
+            comp = match.group(3).strip()
+            mod = (match.group(4) or '').strip().upper()
+            rest = match.group(5) or ''
+            if "UNC" in rest.upper() or "UNC" in mod:
+                if "UNC" not in mod:
+                    mod = f"{mod} UNC".strip()
+                if not gauge.endswith("UNC"):
+                    gauge = f"{gauge} UNC"
+            return pd.Series([gauge, width, comp, mod])
+        else:
+            return pd.Series([None, None, None, None])
+    except Exception:
+        return pd.Series([None, None, None, None])
+
+
+def process_grampo(data, excel_path):
+    from op_common import round_to_5
+
+    # get cut sizes from excel data base
+    cut_sizes = pd.read_excel(excel_path)
+    cut_sizes[["Bitola", "Abertura", "Base", "Mod."]] = cut_sizes['Grampo'].str.split('x', expand=True)
+    cut_sizes.drop(columns='Grampo', inplace=True)
+    cut_sizes['mm'] = cut_sizes['mm'].astype(int)
+    cut_sizes['Abertura'] = cut_sizes['Abertura'].astype(str).str.strip()
+    cut_sizes['Bitola'] = cut_sizes['Bitola'].str.strip()
+    cut_sizes['Mod.'] = cut_sizes['Mod.'].str.strip().str.upper()
+    cols = [col for col in cut_sizes.columns if col != 'mm'] + ['mm']
+    cut_sizes = cut_sizes[cols]
+
+    # merge data frames and calculate lenghts
+    production_order = pd.DataFrame(data, columns=["Produto", "Descrição", "Qtd."])
+    ubolts = production_order[production_order['Descrição'].str.contains('GRAMPO', case=False, na=False)].copy()
+    if ubolts.empty:
+        return None, None
+    ubolts[['Bitola', 'Abertura', 'Comp.', 'Mod.']] = ubolts['Descrição'].apply(_parse_grampo_description)
+    ubolts['Mat.'] = ubolts['Bitola'].map(_GRAMPO_MATERIALS)
+
+    ubolts = ubolts.merge(cut_sizes[["Bitola", "Abertura", "Base", "Mod.", "mm"]], on=["Bitola", "Abertura", "Mod."], how="left")
+
+    ubolts["Comp."] = pd.to_numeric(ubolts["Comp."], errors="coerce")
+    ubolts["Base"] = pd.to_numeric(ubolts["Base"], errors="coerce")
+    ubolts = ubolts.dropna(subset=['mm', 'Base', 'Comp.'])
+    ubolts["Corte"] = ubolts["mm"] + 2 * (ubolts["Comp."] - ubolts["Base"])
+    ubolts["Corte"] = ubolts["Corte"].apply(round_to_5)
+
+    output_columns = ["Produto", "Mat.", "Descrição", "Qtd.", "Corte", "Bitola", "Abertura", "Mod."]
+    ubolts = ubolts[output_columns]
+    ubolts = ubolts.assign(Produzido="")
+    ubolts = ubolts.sort_values(by="Corte", ascending=False)
+    total_planned = int(ubolts["Qtd."].sum())
+    return ubolts, total_planned
+
+
+GRAMPO_CONFIG = FamilyConfig(
+    key="grampo",
+    label="GRAMPO",
+    match_keywords=["GRAMPO"],
+    reference_file="cortes_grampo.xlsx",
+    process_fn=process_grampo,
+    columns=[
+        ("PROD.", "Produto", "cell", None),
+        ("MAT.", "Mat.", "center", None),
+        ("DESCRIÇÃO", "Descrição", "cell", None),
+        ("QTD.", "Qtd.", "center", None),
+        ("CORTE", "Corte", "center", None),
+        ("PRODUZ.", "Produzido", "center", None),
+    ],
+    group_by=["Bitola", "Abertura", "Mod."],
+    group_label=lambda k: f"{k[0]} X {k[1]} X {k[2]}",
+    table_col_widths=[60, 50, 200, 45, 45, 50],
+    operations={
+        "preparacao": ["Corte", "Chanfro", "Laminação"],
+        "dobra": ["Amassamento (Mod. A)", "Dobra", "Marcação / Enegrecimento"],
+        "conferencia": ["Corte", "Chanfro", "Laminação", "Amassamento (Mod. A)", "Dobra", "Marcação / Enegrecimento"],
+    },
+    copies={
+        "preparacao": "CORTE - CHANFRO - LAMINAÇÃO",
+        "dobra": "AMASSADO - DOBRA - MARCAÇÃO",
+        "conferencia": "CONFERÊNCIA",
+    },
+    output_prefix="OP Grampo",
+    output_dir_name="OPs de Grampos",
+)
+
+
+# ---------------------------------------------------------------------------
+# PINO DE CENTRO — moved verbatim from extractor_pino_centro.py
+# ---------------------------------------------------------------------------
+
+
+def _parse_pino_centro_description(desc):
+    # Ex: PINO DE CENTRO 9/16" X 16" CB
+    # Ex: PINO DE CENTRO M 12 X 4" CB
+    pattern = r'PINO DE CENTRO\s+(M\s?\d+|\d+/\d+")\s*[Xx]\s*(\d+)\s*"?\s*(CEA|CLE|CA|CB|CL)\b'
+    try:
+        if pd.isna(desc) or not isinstance(desc, str) or not desc.strip():
+            return pd.Series([None, None, None])
+        match = re.search(pattern, desc, re.IGNORECASE)
+        if match:
+            bitola = match.group(1).strip().upper()
+            comp = match.group(2).strip()
+            cabeca = match.group(3).strip().upper()
+            return pd.Series([bitola, comp, cabeca])
+        return pd.Series([None, None, None])
+    except Exception:
+        return pd.Series([None, None, None])
+
+
+def process_pino_centro(data, excel_path):
+    cut_sizes = pd.read_excel(excel_path)
+    cut_sizes['TIPO'] = cut_sizes['TIPO'].str.strip().str.upper()
+    cut_sizes['COMP.'] = pd.to_numeric(cut_sizes['COMP.'], errors='coerce')
+
+    production_order = pd.DataFrame(data, columns=["Produto", "Descrição", "Qtd."])
+    pinos = production_order[
+        production_order['Descrição'].str.contains('PINO DE CENTRO', case=False, na=False)
+    ].copy()
+    if pinos.empty:
+        return None, None
+
+    pinos[['Bitola', 'Comp.', 'Cabeça']] = pinos['Descrição'].apply(_parse_pino_centro_description)
+    pinos['Comp.'] = pd.to_numeric(pinos['Comp.'], errors='coerce')
+    pinos['TIPO'] = (pinos['Bitola'] + ' ' + pinos['Cabeça']).str.upper()
+
+    pinos = pinos.merge(
+        cut_sizes[['TIPO', 'COMP.', 'COMP. TOTAL']],
+        on=['TIPO', 'COMP.'],
+        how='left'
+    )
+
+    pinos = pinos.dropna(subset=['COMP. TOTAL'])
+    pinos['Corte'] = pinos['COMP. TOTAL'].round().astype(int)
+
+    output_columns = ["Produto", "Descrição", "Qtd.", "Corte", "Bitola", "Comp.", "Cabeça"]
+    pinos = pinos[output_columns]
+    pinos = pinos.assign(Produzido="")
+    pinos = pinos.sort_values(by="Corte", ascending=False)
+
+    total_planned = int(pinos["Qtd."].sum())
+    return pinos, total_planned
+
+
+PINO_CENTRO_CONFIG = FamilyConfig(
+    key="pino_centro",
+    label="PINO DE CENTRO",
+    match_keywords=["PINO"],
+    reference_file="cortes_pino_centro.xlsx",
+    process_fn=process_pino_centro,
+    columns=[
+        ("PROD.", "Produto", "cell", None),
+        ("DESCRIÇÃO", "Descrição", "cell", None),
+        ("COMP.", "Comp.", "center", lambda v: f'{int(v)}"'),
+        ("QTD.", "Qtd.", "center", None),
+        ("CORTE", "Corte", "center", None),
+        ("PRODUZ.", "Produzido", "center", None),
+    ],
+    group_by=["Bitola", "Cabeça"],
+    group_label=lambda k: f"{k[0]} {k[1]}",
+    table_col_widths=[55, 195, 50, 45, 55, 50],
+    operations={
+        "producao": ["Corte", "Torneamento", "Laminação", "Enegrecimento"],
+        "conferencia": ["Corte", "Torneamento", "Laminação", "Enegrecimento"],
+    },
+    copies={
+        "producao": "CORTE - TORNEAMENTO - LAMINAÇÃO - ENEGRECIMENTO",
+        "conferencia": "CONFERÊNCIA",
+    },
+    output_prefix="OP Pino de Centro",
+    output_dir_name="OPs de Pinos de Centro",
+)
+
+
+# ---------------------------------------------------------------------------
+# PINO BALANÇA (new) — looked up by product code, not by parsing the
+# description. Pino Balança descriptions are too inconsistent (brand tokens,
+# optional units, "(2 CAVA)"/"CEMENTADO" suffixes in varying positions) to
+# regex-parse reliably at runtime. Dimensions and cut length instead come from
+# Base de dados/cortes_pino_balanca.xlsx, keyed on the product code ("Produto"),
+# which is already extracted reliably by op_common.extract_data.
+# ---------------------------------------------------------------------------
+
+
+def process_pino_balanca(data, excel_path):
+    reference = pd.read_excel(excel_path, dtype={"Produto": str})
+    reference["Produto"] = reference["Produto"].astype(str).str.strip()
+
+    production_order = pd.DataFrame(data, columns=["Produto", "Descrição", "Qtd."])
+    production_order["Produto"] = production_order["Produto"].astype(str).str.strip()
+    pinos = production_order[
+        production_order['Descrição'].str.contains('PINO BALAN', case=False, na=False)
+    ].copy()
+    if pinos.empty:
+        return None, None
+
+    pinos = pinos.merge(
+        reference[["Produto", "Bitola", "Comprimento", "Corte"]],
+        on="Produto",
+        how="left",
+    )
+
+    missing = pinos.loc[pinos["Corte"].isna(), "Produto"].unique()
+    if len(missing):
+        print(f"[AVISO] Códigos de Pino Balança sem referência em {excel_path.name}: {', '.join(missing)}")
+
+    pinos = pinos.dropna(subset=["Bitola", "Comprimento", "Corte"])
+    if pinos.empty:
+        return None, None
+
+    output_columns = ["Produto", "Descrição", "Qtd.", "Corte", "Bitola", "Comprimento"]
+    pinos = pinos[output_columns]
+    pinos = pinos.assign(Produzido="")
+    pinos = pinos.sort_values(by="Corte", ascending=False)
+
+    total_planned = int(pinos["Qtd."].sum())
+    return pinos, total_planned
+
+
+# PLACEHOLDER: operations/copies below are a first guess, not confirmed with
+# the shop floor yet. Correct these once the real process for Pino Balança is
+# settled.
+_PINO_BALANCA_OPERATIONS = ["Corte", "Torneamento CNC", "Fresamento de Rasgo", "Enegrecimento"]
+
+PINO_BALANCA_CONFIG = FamilyConfig(
+    key="pino_balanca",
+    label="PINO BALANÇA",
+    match_keywords=["PINO BALAN"],
+    reference_file="cortes_pino_balanca.xlsx",
+    process_fn=process_pino_balanca,
+    columns=[
+        ("PROD.", "Produto", "cell", None),
+        ("DESCRIÇÃO", "Descrição", "cell", None),
+        ("COMP.", "Comprimento", "center", lambda v: f'{int(v)} MM'),
+        ("QTD.", "Qtd.", "center", None),
+        ("CORTE", "Corte", "center", None),
+        ("PRODUZ.", "Produzido", "center", None),
+    ],
+    group_by=["Bitola"],
+    group_label=lambda k: f"Ø {k[0]} MM",
+    table_col_widths=[55, 175, 70, 45, 55, 50],
+    operations={
+        "producao": _PINO_BALANCA_OPERATIONS,  # PLACEHOLDER
+        "conferencia": _PINO_BALANCA_OPERATIONS,  # PLACEHOLDER
+    },
+    copies={
+        "producao": "TORNEAMENTO - FRESAMENTO - ENEGRECIMENTO",  # PLACEHOLDER
+        "conferencia": "CONFERÊNCIA",
+    },
+    output_prefix="OP Pino Balança",
+    output_dir_name="OPs de Pinos Balança",
+)
+
+
+FAMILY_CONFIGS = [GRAMPO_CONFIG, PINO_CENTRO_CONFIG, PINO_BALANCA_CONFIG]
