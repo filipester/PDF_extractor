@@ -5,6 +5,7 @@
 import re
 from datetime import datetime
 
+import pandas as pd
 import pdfplumber
 from reportlab.lib.pagesizes import A4
 from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, PageBreak
@@ -139,6 +140,14 @@ def build_styles():
             fontSize=8,
             leading=12,
             alignment=1
+        ),
+        "detail": ParagraphStyle(
+            name="Detail",
+            parent=styles["Normal"],
+            fontSize=7,
+            leading=9,
+            fontName="Helvetica-Oblique",
+            textColor=colors.dimgrey
         )
     }
 
@@ -228,7 +237,7 @@ def _default_format(value):
     return str(value)
 
 
-def build_items_tables(items_df, styles, table_col_widths, columns, group_by, group_label):
+def build_items_tables(items_df, styles, table_col_widths, columns, group_by, group_label, item_detail_column=None):
     """Generic, family-agnostic item table builder.
 
     columns: ordered list of (header_label, df_column_name, align, formatter)
@@ -236,6 +245,10 @@ def build_items_tables(items_df, styles, table_col_widths, columns, group_by, gr
         defaults to _default_format when None.
     group_by: list of column names to group rows under a section header.
     group_label: callable(key_tuple) -> str, formats the section header text.
+    item_detail_column: optional df column name; when given and non-empty for a row,
+        an extra full-width row is inserted below that item with its text (e.g. a
+        per-item process list for families where operations aren't uniform across
+        the whole order, unlike the shared top-of-page checklist).
     """
     elements = []
 
@@ -265,14 +278,22 @@ def build_items_tables(items_df, styles, table_col_widths, columns, group_by, gr
         ]))
 
         table_data = [[Paragraph(label, styles["group"]) for label, _, _, _ in columns]]
+        detail_row_indices = []
 
-        col_names = [col for _, col, _, _ in columns]
-        for _, row in group[col_names].iterrows():
+        for _, row in group.iterrows():
             cells = []
             for _, col, align, formatter in columns:
                 fmt = formatter or _default_format
                 cells.append(Paragraph(fmt(row[col]), styles[align]))
             table_data.append(cells)
+
+            if item_detail_column:
+                detail_value = row.get(item_detail_column)
+                if pd.notna(detail_value) and str(detail_value).strip():
+                    detail_row_indices.append(len(table_data))
+                    detail_cells = [Paragraph(f"Processos: {detail_value}", styles["detail"])]
+                    detail_cells += [""] * (len(columns) - 1)
+                    table_data.append(detail_cells)
 
         group_table = Table(table_data, colWidths=table_col_widths)
         table_style = [
@@ -282,6 +303,10 @@ def build_items_tables(items_df, styles, table_col_widths, columns, group_by, gr
         for idx, (_, _, align, _) in enumerate(columns):
             if align == "center":
                 table_style.append(('ALIGN', (idx, 1), (idx, -1), 'CENTER'))
+        for r in detail_row_indices:
+            table_style.append(('SPAN', (0, r), (-1, r)))
+            table_style.append(('TOPPADDING', (0, r), (-1, r), 1))
+            table_style.append(('BOTTOMPADDING', (0, r), (-1, r), 3))
         group_table.setStyle(TableStyle(table_style))
 
         elements.extend([
@@ -317,10 +342,13 @@ def generate_pdf(client_name, order, items_df, total_planned, output_dir, family
 
     for copy_key, copy_name in family_config.copies.items():
         elements.append(build_op_header(client_name, order, copy_name, styles["header"], HEADER_COL_WIDTHS))
-        elements.extend(build_operations_table(family_config.operations[copy_key], styles))
+        operations = family_config.operations.get(copy_key)
+        if operations:
+            elements.extend(build_operations_table(operations, styles))
         elements.extend(build_items_tables(
             items_df, styles, family_config.table_col_widths,
-            family_config.columns, family_config.group_by, family_config.group_label
+            family_config.columns, family_config.group_by, family_config.group_label,
+            item_detail_column=family_config.item_detail_column
         ))
         elements.extend(build_conference_summary(total_planned, styles, CONFERENCE_COL_WIDTHS))
         elements.append(PageBreak())

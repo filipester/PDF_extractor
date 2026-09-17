@@ -33,6 +33,10 @@ class FamilyConfig:
     copies: dict  # copy_key -> "VIA" display name
     output_prefix: str  # e.g. "OP Grampo"
     output_dir_name: str  # e.g. "OPs de Grampos"
+    # Optional df column name; when set, each item row in the table gets an extra
+    # full-width line below it with this column's text (e.g. a per-item process
+    # list), instead of relying solely on the shared top-of-page checklist.
+    item_detail_column: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -250,7 +254,7 @@ def process_pino_balanca(data, excel_path):
         return None, None
 
     pinos = pinos.merge(
-        reference[["Produto", "Bitola", "Comprimento", "Corte"]],
+        reference[["Produto", "Bitola", "Comprimento", "Corte", "Processos"]],
         on="Produto",
         how="left",
     )
@@ -263,7 +267,7 @@ def process_pino_balanca(data, excel_path):
     if pinos.empty:
         return None, None
 
-    output_columns = ["Produto", "Descrição", "Qtd.", "Corte", "Bitola", "Comprimento"]
+    output_columns = ["Produto", "Descrição", "Qtd.", "Corte", "Bitola", "Comprimento", "Processos"]
     pinos = pinos[output_columns]
     pinos = pinos.assign(Produzido="")
     pinos = pinos.sort_values(by="Corte", ascending=False)
@@ -272,11 +276,14 @@ def process_pino_balanca(data, excel_path):
     return pinos, total_planned
 
 
-# PLACEHOLDER: operations/copies below are a first guess, not confirmed with
-# the shop floor yet. Correct these once the real process for Pino Balança is
-# settled.
-_PINO_BALANCA_OPERATIONS = ["Corte", "Torneamento CNC", "Fresamento de Rasgo", "Enegrecimento"]
-
+# Unlike GRAMPO/PINO DE CENTRO, machining processes for Pino Balança aren't
+# uniform across an order — they depend on per-code features (2 CAVA needs
+# fresamento de rasgo, C/MANCAL needs solda, CEMENTADO needs cementação, etc).
+# So there's no shared top-of-page checklist here: each item's process list
+# comes from the "Processos" column in cortes_pino_balanca.xlsx (a first-draft
+# guess based on description keywords, flagged "(REVISAR)" where unclear —
+# confirm/correct by hand in the spreadsheet) and is rendered per-row via
+# item_detail_column instead.
 PINO_BALANCA_CONFIG = FamilyConfig(
     key="pino_balanca",
     label="PINO BALANÇA",
@@ -294,16 +301,14 @@ PINO_BALANCA_CONFIG = FamilyConfig(
     group_by=["Bitola"],
     group_label=lambda k: f"Ø {k[0]} MM",
     table_col_widths=[55, 175, 70, 45, 55, 50],
-    operations={
-        "producao": _PINO_BALANCA_OPERATIONS,  # PLACEHOLDER
-        "conferencia": _PINO_BALANCA_OPERATIONS,  # PLACEHOLDER
-    },
+    operations={},
     copies={
-        "producao": "TORNEAMENTO - FRESAMENTO - ENEGRECIMENTO",  # PLACEHOLDER
+        "producao": "PRODUÇÃO",
         "conferencia": "CONFERÊNCIA",
     },
     output_prefix="OP Pino Balança",
     output_dir_name="OPs de Pinos Balança",
+    item_detail_column="Processos",
 )
 
 
