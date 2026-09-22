@@ -316,11 +316,54 @@ def build_items_tables(items_df, styles, table_col_widths, columns, group_by, gr
     return elements
 
 
-CONSOLIDATED_HEADER_COL_WIDTHS = [60, 60, 330]
-ORDER_REPORT_COL_WIDTHS = [50, 160, 60, 130, 50]
+CONSOLIDATED_HEADER_COL_WIDTHS = [55, 70, 325]
+ORDER_REPORT_ITEM_COL_WIDTHS = [70, 300, 80]
 
 
-def build_consolidated_op_header(orders: list, copy_name: str, header_style: ParagraphStyle, col_widths: list):
+def load_pedido_history(history_path):
+    """{Pedido: OP number} for every Pedido already folded into a past
+    consolidated OP — the OP number lets a lost/deleted OP PDF be regenerated
+    under its original number instead of a fresh one.
+    """
+    if not history_path.exists():
+        return {}
+    history = {}
+    for line in history_path.read_text().splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        order, _, op_number = line.partition(",")
+        if op_number:
+            history[order] = op_number
+    return history
+
+
+def save_pedido_history(history_path, orders, op_number):
+    history = load_pedido_history(history_path)
+    history.update({str(order): str(op_number) for order in orders})
+    lines = [f"{order},{number}" for order, number in sorted(history.items())]
+    history_path.write_text("\n".join(lines) + "\n")
+
+
+def peek_next_op_number(counter_path):
+    """Reads the next OP number without consuming it.
+
+    Doesn't touch the file — call advance_op_counter after the OP has
+    actually been generated successfully, so a crash mid-generation (e.g. the
+    output PDF being open elsewhere) doesn't burn a number that never
+    produced a real OP. Starts at 1 if the counter file doesn't exist yet.
+    """
+    if counter_path.exists():
+        return int(counter_path.read_text().strip() or "1")
+    return 1
+
+
+def advance_op_counter(counter_path, used_number):
+    """Persists that `used_number` was consumed; next peek returns used_number + 1."""
+    counter_path.write_text(str(int(used_number) + 1))
+
+
+def build_consolidated_op_header(orders: list, op_number, copy_name: str, header_style: ParagraphStyle, col_widths: list):
     via_style = ParagraphStyle(name="ViaStyle", parent=header_style, fontName="Helvetica-Bold", fontSize=9, alignment=1)
     current_date = datetime.now().strftime("%d/%m/%y")
     orders_text = ", ".join(orders) if orders else "Nenhum"
@@ -328,8 +371,8 @@ def build_consolidated_op_header(orders: list, copy_name: str, header_style: Par
     header_data = [
         [
             Paragraph(current_date, header_style),
-            Paragraph("Pedidos:", header_style),
-            Paragraph(orders_text, header_style),
+            Paragraph(f"OP Nº: {op_number}", header_style),
+            Paragraph(f"Pedidos: {orders_text}", header_style),
         ],
         [
             Paragraph(f"VIA: {copy_name}", via_style),
@@ -360,12 +403,12 @@ def consolidate_items(items_with_source, qty_column="Qtd."):
     return consolidated.sort_values(by="Corte", ascending=False)
 
 
-def generate_consolidated_pdf(orders, items_df, total_planned, output_dir, family_config):
+def generate_consolidated_pdf(orders, op_number, items_df, total_planned, output_dir, family_config):
     styles = build_styles()
     elements = []
 
     for copy_key, copy_name in family_config.copies.items():
-        elements.append(build_consolidated_op_header(orders, copy_name, styles["header"], CONSOLIDATED_HEADER_COL_WIDTHS))
+        elements.append(build_consolidated_op_header(orders, op_number, copy_name, styles["header"], CONSOLIDATED_HEADER_COL_WIDTHS))
         operations = family_config.operations.get(copy_key)
         if operations:
             elements.extend(build_operations_table(operations, styles))
@@ -378,44 +421,62 @@ def generate_consolidated_pdf(orders, items_df, total_planned, output_dir, famil
         elements.append(PageBreak())
 
     current_date = datetime.now().strftime("%Y-%m-%d")
-    output_pdf_path = output_dir / f"{family_config.output_prefix} - Consolidado - {current_date}.pdf"
+    output_pdf_path = output_dir / f"{family_config.output_prefix} - OP {op_number} - {current_date}.pdf"
     pdf = SimpleDocTemplate(str(output_pdf_path), pagesize=A4, leftMargin=15*mm, rightMargin=15*mm, topMargin=15*mm, bottomMargin=15*mm)
     pdf.build(elements)
     return output_pdf_path
 
 
-def generate_order_report(items_with_source, output_dir, family_config):
-    """Quick Pedido -> Cliente/Produto/Qtd manifest for a consolidated OP, so
-    produced pieces can be traced back to the orders they'll be split across.
+def generate_order_report(items_with_source, op_number, output_dir, family_config):
+    """Pedido-by-pedido manifest for a consolidated OP, so produced pieces can
+    be traced back to the orders they'll be split across. One header block
+    per pedido (Cliente/Data/OP Nº) followed by that pedido's own items.
     """
     styles = build_styles()
     elements = []
 
     current_date = datetime.now().strftime("%d/%m/%y")
-    elements.append(Paragraph(f"Relatório de Pedidos — {family_config.label} — {current_date}", styles["header"]))
+    elements.append(Paragraph(f"Relatório de Pedidos — {family_config.label} — OP Nº {op_number} — {current_date}", styles["header"]))
     elements.append(Spacer(1, 4 * mm))
 
-    report_columns = ["Pedido", "Cliente", "Produto", "Descrição", "Qtd."]
-    table_data = [[Paragraph(label, styles["group"]) for label in report_columns]]
+    item_columns = ["Produto", "Descrição", "Qtd."]
+    report_df = items_with_source.sort_values(by=["Pedido", "Produto"])
 
-    report_df = items_with_source[report_columns].sort_values(by=["Pedido", "Produto"])
-    for _, row in report_df.iterrows():
-        table_data.append([
-            Paragraph(str(row["Pedido"]), styles["cell"]),
-            Paragraph(str(row["Cliente"]), styles["cell"]),
-            Paragraph(str(row["Produto"]), styles["cell"]),
-            Paragraph(str(row["Descrição"]), styles["cell"]),
-            Paragraph(_default_format(row["Qtd."]), styles["center"]),
-        ])
+    for (pedido, cliente), group in report_df.groupby(["Pedido", "Cliente"], sort=False):
+        session_header = Table(
+            [[Paragraph(
+                f"<b>Pedido:</b> {pedido}&nbsp;&nbsp;&nbsp;<b>Cliente:</b> {cliente}&nbsp;&nbsp;&nbsp;"
+                f"<b>Data:</b> {current_date}&nbsp;&nbsp;&nbsp;<b>OP Nº:</b> {op_number}",
+                styles["cell"]
+            )]],
+            colWidths=[sum(ORDER_REPORT_ITEM_COL_WIDTHS)]
+        )
+        session_header.setStyle(TableStyle([
+            ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
+            ('BACKGROUND', (0, 0), (-1, -1), colors.whitesmoke),
+            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+            ('LEFTPADDING', (0, 0), (-1, -1), 6),
+            ('TOPPADDING', (0, 0), (-1, -1), 5),
+            ('BOTTOMPADDING', (0, 0), (-1, -1), 5),
+        ]))
 
-    table = Table(table_data, colWidths=ORDER_REPORT_COL_WIDTHS)
-    table.setStyle(TableStyle([
-        ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
-        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
-    ]))
-    elements.append(table)
+        table_data = [[Paragraph(label, styles["group"]) for label in item_columns]]
+        for _, row in group[item_columns].iterrows():
+            table_data.append([
+                Paragraph(str(row["Produto"]), styles["cell"]),
+                Paragraph(str(row["Descrição"]), styles["cell"]),
+                Paragraph(_default_format(row["Qtd."]), styles["center"]),
+            ])
 
-    output_pdf_path = output_dir / f"Relatório de Pedidos - {family_config.label} - {datetime.now().strftime('%Y-%m-%d')}.pdf"
+        item_table = Table(table_data, colWidths=ORDER_REPORT_ITEM_COL_WIDTHS)
+        item_table.setStyle(TableStyle([
+            ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
+            ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+        ]))
+
+        elements.extend([session_header, item_table, Spacer(1, 6 * mm)])
+
+    output_pdf_path = output_dir / f"Relatório de Pedidos - {family_config.label} - OP {op_number} - {datetime.now().strftime('%Y-%m-%d')}.pdf"
     pdf = SimpleDocTemplate(str(output_pdf_path), pagesize=A4, leftMargin=15*mm, rightMargin=15*mm, topMargin=15*mm, bottomMargin=15*mm)
     pdf.build(elements)
     return output_pdf_path

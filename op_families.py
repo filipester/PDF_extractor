@@ -42,6 +42,14 @@ class FamilyConfig:
     # plus a separate Pedido -> Cliente/Produto/Qtd report, instead of the default
     # one-OP-per-PDF behavior.
     consolidate_orders: bool = False
+    # Filename (under "Base de dados/") of this family's running OP-number counter.
+    # Only meaningful when consolidate_orders is True.
+    op_counter_file: Optional[str] = None
+    # Filename (under "Base de dados/") of this family's Pedido-number history —
+    # every Pedido ever folded into a past consolidated OP, so a re-processed PDF
+    # from weeks ago gets flagged instead of silently duplicating production.
+    # Only meaningful when consolidate_orders is True.
+    pedido_history_file: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -319,6 +327,8 @@ PINO_BALANCA_CONFIG = FamilyConfig(
     output_dir_name="OPs de Pinos Balança",
     item_detail_column="Processos",
     consolidate_orders=True,
+    op_counter_file="proximo_numero_op_pino_balanca.txt",
+    pedido_history_file="pedidos_processados_pino_balanca.txt",
 )
 
 
