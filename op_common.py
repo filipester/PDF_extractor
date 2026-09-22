@@ -145,9 +145,7 @@ def build_styles():
             name="Detail",
             parent=styles["Normal"],
             fontSize=7,
-            leading=9,
-            fontName="Helvetica-Oblique",
-            textColor=colors.dimgrey
+            leading=9
         )
     }
 
@@ -316,6 +314,111 @@ def build_items_tables(items_df, styles, table_col_widths, columns, group_by, gr
         ])
 
     return elements
+
+
+CONSOLIDATED_HEADER_COL_WIDTHS = [60, 60, 330]
+ORDER_REPORT_COL_WIDTHS = [50, 160, 60, 130, 50]
+
+
+def build_consolidated_op_header(orders: list, copy_name: str, header_style: ParagraphStyle, col_widths: list):
+    via_style = ParagraphStyle(name="ViaStyle", parent=header_style, fontName="Helvetica-Bold", fontSize=9, alignment=1)
+    current_date = datetime.now().strftime("%d/%m/%y")
+    orders_text = ", ".join(orders) if orders else "Nenhum"
+
+    header_data = [
+        [
+            Paragraph(current_date, header_style),
+            Paragraph("Pedidos:", header_style),
+            Paragraph(orders_text, header_style),
+        ],
+        [
+            Paragraph(f"VIA: {copy_name}", via_style),
+            "", ""
+        ]
+    ]
+
+    header_table = Table(header_data, colWidths=col_widths)
+    header_table.setStyle(TableStyle([
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+        ('SPAN', (0, 1), (-1, 1)),
+        ('ALIGN', (0, 1), (-1, 1), 'CENTER'),
+    ]))
+
+    return header_table
+
+
+def consolidate_items(items_with_source, qty_column="Qtd."):
+    """Sums qty_column across pedidos for otherwise-identical item rows.
+
+    items_with_source must already carry the extra "Pedido"/"Cliente" columns
+    (see extractor_ops.py's consolidated flow); every other column is treated
+    as part of the item's identity and used as the group-by key.
+    """
+    id_columns = [c for c in items_with_source.columns if c not in (qty_column, "Pedido", "Cliente")]
+    consolidated = items_with_source.groupby(id_columns, as_index=False, dropna=False)[qty_column].sum()
+    return consolidated.sort_values(by="Corte", ascending=False)
+
+
+def generate_consolidated_pdf(orders, items_df, total_planned, output_dir, family_config):
+    styles = build_styles()
+    elements = []
+
+    for copy_key, copy_name in family_config.copies.items():
+        elements.append(build_consolidated_op_header(orders, copy_name, styles["header"], CONSOLIDATED_HEADER_COL_WIDTHS))
+        operations = family_config.operations.get(copy_key)
+        if operations:
+            elements.extend(build_operations_table(operations, styles))
+        elements.extend(build_items_tables(
+            items_df, styles, family_config.table_col_widths,
+            family_config.columns, family_config.group_by, family_config.group_label,
+            item_detail_column=family_config.item_detail_column
+        ))
+        elements.extend(build_conference_summary(total_planned, styles, CONFERENCE_COL_WIDTHS))
+        elements.append(PageBreak())
+
+    current_date = datetime.now().strftime("%Y-%m-%d")
+    output_pdf_path = output_dir / f"{family_config.output_prefix} - Consolidado - {current_date}.pdf"
+    pdf = SimpleDocTemplate(str(output_pdf_path), pagesize=A4, leftMargin=15*mm, rightMargin=15*mm, topMargin=15*mm, bottomMargin=15*mm)
+    pdf.build(elements)
+    return output_pdf_path
+
+
+def generate_order_report(items_with_source, output_dir, family_config):
+    """Quick Pedido -> Cliente/Produto/Qtd manifest for a consolidated OP, so
+    produced pieces can be traced back to the orders they'll be split across.
+    """
+    styles = build_styles()
+    elements = []
+
+    current_date = datetime.now().strftime("%d/%m/%y")
+    elements.append(Paragraph(f"Relatório de Pedidos — {family_config.label} — {current_date}", styles["header"]))
+    elements.append(Spacer(1, 4 * mm))
+
+    report_columns = ["Pedido", "Cliente", "Produto", "Descrição", "Qtd."]
+    table_data = [[Paragraph(label, styles["group"]) for label in report_columns]]
+
+    report_df = items_with_source[report_columns].sort_values(by=["Pedido", "Produto"])
+    for _, row in report_df.iterrows():
+        table_data.append([
+            Paragraph(str(row["Pedido"]), styles["cell"]),
+            Paragraph(str(row["Cliente"]), styles["cell"]),
+            Paragraph(str(row["Produto"]), styles["cell"]),
+            Paragraph(str(row["Descrição"]), styles["cell"]),
+            Paragraph(_default_format(row["Qtd."]), styles["center"]),
+        ])
+
+    table = Table(table_data, colWidths=ORDER_REPORT_COL_WIDTHS)
+    table.setStyle(TableStyle([
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
+        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+    ]))
+    elements.append(table)
+
+    output_pdf_path = output_dir / f"Relatório de Pedidos - {family_config.label} - {datetime.now().strftime('%Y-%m-%d')}.pdf"
+    pdf = SimpleDocTemplate(str(output_pdf_path), pagesize=A4, leftMargin=15*mm, rightMargin=15*mm, topMargin=15*mm, bottomMargin=15*mm)
+    pdf.build(elements)
+    return output_pdf_path
 
 
 def build_conference_summary(total_planned, styles, col_widths):

@@ -37,6 +37,11 @@ class FamilyConfig:
     # full-width line below it with this column's text (e.g. a per-item process
     # list), instead of relying solely on the shared top-of-page checklist.
     item_detail_column: Optional[str] = None
+    # When True, extractor_ops.py pools this family's matching lines across every
+    # PDF in the run into a single consolidated OP (quantities summed per item)
+    # plus a separate Pedido -> Cliente/Produto/Qtd report, instead of the default
+    # one-OP-per-PDF behavior.
+    consolidate_orders: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -145,52 +150,58 @@ GRAMPO_CONFIG = FamilyConfig(
 
 
 # ---------------------------------------------------------------------------
-# PINO DE CENTRO — moved verbatim from extractor_pino_centro.py
+# PINO DE CENTRO — like PINO BALANÇA, looked up by product code rather than
+# parsed from the description. The reference (Base de dados/pino_de_centro_
+# para_producao.csv) is code-keyed and already carries Bitola/Cabeça (split
+# from its "tipo_rosca_cabeca" column) and Corte (its "comprimento_bruto_mm"),
+# each cross-checked by hand against a separate technical table — a "status"
+# column of "confirmado"/"pendente" marks which codes are actually usable yet.
+# Only "Comp." (the ordered length in inches, e.g. the 4 in X 4" CB) still
+# comes from the description — it's purely cosmetic display, not looked up on.
 # ---------------------------------------------------------------------------
 
-
-def _parse_pino_centro_description(desc):
-    # Ex: PINO DE CENTRO 9/16" X 16" CB
-    # Ex: PINO DE CENTRO M 12 X 4" CB
-    pattern = r'PINO DE CENTRO\s+(M\s?\d+|\d+/\d+")\s*[Xx]\s*(\d+)\s*"?\s*(CEA|CLE|CA|CB|CL)\b'
-    try:
-        if pd.isna(desc) or not isinstance(desc, str) or not desc.strip():
-            return pd.Series([None, None, None])
-        match = re.search(pattern, desc, re.IGNORECASE)
-        if match:
-            bitola = match.group(1).strip().upper()
-            comp = match.group(2).strip()
-            cabeca = match.group(3).strip().upper()
-            return pd.Series([bitola, comp, cabeca])
-        return pd.Series([None, None, None])
-    except Exception:
-        return pd.Series([None, None, None])
+_PINO_CENTRO_COMP_PATTERN = re.compile(r'PINO DE CENTRO\s+(?:M\s?\d+|\d+/\d+")\s*[Xx]\s*(\d+)', re.IGNORECASE)
 
 
-def process_pino_centro(data, excel_path):
-    cut_sizes = pd.read_excel(excel_path)
-    cut_sizes['TIPO'] = cut_sizes['TIPO'].str.strip().str.upper()
-    cut_sizes['COMP.'] = pd.to_numeric(cut_sizes['COMP.'], errors='coerce')
+def _parse_pino_centro_comp(desc):
+    match = _PINO_CENTRO_COMP_PATTERN.search(desc)
+    return match.group(1) if match else None
+
+
+def process_pino_centro(data, reference_path):
+    reference = pd.read_csv(reference_path, encoding="utf-8-sig", dtype={"codigo": str})
+    reference["Produto"] = reference["codigo"].str.zfill(8)
+    reference[["Bitola", "Cabeça"]] = reference["tipo_rosca_cabeca"].str.rsplit(" ", n=1, expand=True)
+    reference = reference.rename(columns={"comprimento_bruto_mm": "Corte"})
 
     production_order = pd.DataFrame(data, columns=["Produto", "Descrição", "Qtd."])
+    production_order["Produto"] = production_order["Produto"].astype(str).str.strip()
     pinos = production_order[
         production_order['Descrição'].str.contains('PINO DE CENTRO', case=False, na=False)
     ].copy()
     if pinos.empty:
         return None, None
 
-    pinos[['Bitola', 'Comp.', 'Cabeça']] = pinos['Descrição'].apply(_parse_pino_centro_description)
-    pinos['Comp.'] = pd.to_numeric(pinos['Comp.'], errors='coerce')
-    pinos['TIPO'] = (pinos['Bitola'] + ' ' + pinos['Cabeça']).str.upper()
-
     pinos = pinos.merge(
-        cut_sizes[['TIPO', 'COMP.', 'COMP. TOTAL']],
-        on=['TIPO', 'COMP.'],
-        how='left'
+        reference[["Produto", "Bitola", "Cabeça", "Corte", "status"]],
+        on="Produto",
+        how="left",
     )
 
-    pinos = pinos.dropna(subset=['COMP. TOTAL'])
-    pinos['Corte'] = pinos['COMP. TOTAL'].round().astype(int)
+    not_in_reference = pinos.loc[pinos["status"].isna(), "Produto"].unique()
+    if len(not_in_reference):
+        print(f"[AVISO] Códigos de Pino de Centro sem referência em {reference_path.name}: {', '.join(not_in_reference)}")
+
+    pendentes = pinos.loc[pinos["status"] == "pendente", "Produto"].unique()
+    if len(pendentes):
+        print(f"[AVISO] Códigos de Pino de Centro pendentes de confirmação em {reference_path.name}: {', '.join(pendentes)}")
+
+    pinos = pinos.dropna(subset=["Bitola", "Cabeça", "Corte"])
+    if pinos.empty:
+        return None, None
+
+    pinos["Corte"] = pinos["Corte"].round().astype(int)
+    pinos["Comp."] = pd.to_numeric(pinos["Descrição"].apply(_parse_pino_centro_comp), errors="coerce")
 
     output_columns = ["Produto", "Descrição", "Qtd.", "Corte", "Bitola", "Comp.", "Cabeça"]
     pinos = pinos[output_columns]
@@ -205,7 +216,7 @@ PINO_CENTRO_CONFIG = FamilyConfig(
     key="pino_centro",
     label="PINO DE CENTRO",
     match_keywords=["PINO"],
-    reference_file="cortes_pino_centro.xlsx",
+    reference_file="pino_de_centro_para_producao.csv",
     process_fn=process_pino_centro,
     columns=[
         ("PROD.", "Produto", "cell", None),
@@ -293,22 +304,21 @@ PINO_BALANCA_CONFIG = FamilyConfig(
     columns=[
         ("PROD.", "Produto", "cell", None),
         ("DESCRIÇÃO", "Descrição", "cell", None),
-        ("COMP.", "Comprimento", "center", lambda v: f'{int(v)} MM'),
         ("QTD.", "Qtd.", "center", None),
         ("CORTE", "Corte", "center", None),
         ("PRODUZ.", "Produzido", "center", None),
     ],
     group_by=["Bitola"],
     group_label=lambda k: f"Ø {k[0]} MM",
-    table_col_widths=[55, 175, 70, 45, 55, 50],
+    table_col_widths=[55, 245, 45, 55, 50],
     operations={},
     copies={
         "producao": "PRODUÇÃO",
-        "conferencia": "CONFERÊNCIA",
     },
     output_prefix="OP Pino Balança",
     output_dir_name="OPs de Pinos Balança",
     item_detail_column="Processos",
+    consolidate_orders=True,
 )
 
 
