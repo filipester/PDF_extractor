@@ -59,6 +59,11 @@ class FamilyConfig:
     # — reads better once item_detail_column adds a taller checklist row under
     # each single-line item row.
     center_rows: bool = False
+    # Optional fixed instructional note shown at the top of every via, right
+    # under the header — unlike the dynamic "Avisos:" section, this always
+    # shows (e.g. a tolerance reminder), regardless of whether anything
+    # actually went wrong this run.
+    top_note: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -295,10 +300,9 @@ def _mm_format(v):
 # measurement of the finished thread, it's the target turning diameter
 # *before* rolling.
 #
-# Bitolas not listed here (7/16") are still unconfirmed — leave blank rather
-# than guess.
 _PINO_CENTRO_CORPO_ROSCA = {
     "9/16\"": {"corpo": (0, 0), "rosca": (0, 0)},
+    "7/16\"": {"corpo": (0, 0), "rosca": (0, 0)},
     "M 12": {"corpo": (0, 0), "rosca": (0, 0)},
     "1/2\"": {"corpo": (0, 0), "rosca": (0, 0)},
     "M 10": {"corpo": (0, 0), "rosca": (0, 0)},
@@ -411,6 +415,7 @@ PINO_CENTRO_CONFIG = FamilyConfig(
     },
     output_prefix="OP Pino de Centro",
     output_dir_name="OPs de Pinos de Centro",
+    top_note="ATENÇÃO: rosca laminada — manter o diâmetro o mais próximo possível do limite SUPERIOR da faixa indicada em DIÂM. ROSCA, evitando o limite inferior.",
 )
 
 

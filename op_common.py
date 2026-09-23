@@ -227,6 +227,27 @@ def build_checklist_row(items, styles, total_width, cols=None, grid=False):
     return table
 
 
+def build_note_box(note, styles, total_width):
+    """Fixed instructional note at the top of an OP (e.g. a tolerance
+    reminder) — unlike build_warnings_section, this always shows when the
+    family sets FamilyConfig.top_note, regardless of whether anything went
+    wrong this run.
+    """
+    note_style = ParagraphStyle(
+        name="Note",
+        parent=styles["cell"],
+        fontName="Helvetica-Bold",
+    )
+    table = Table([[Paragraph(note, note_style)]], colWidths=[total_width])
+    table.setStyle(TableStyle([
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
+        ('LEFTPADDING', (0, 0), (-1, -1), 6),
+        ('TOPPADDING', (0, 0), (-1, -1), 4),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+    ]))
+    return [table, Spacer(1, 3 * mm)]
+
+
 def build_operations_table(operations, styles, total_width=450, min_cols=3):
     elements = []
 
@@ -448,6 +469,8 @@ def generate_consolidated_pdf(orders, op_number, items_df, total_planned, output
 
     for copy_key, copy_name in family_config.copies.items():
         elements.append(build_consolidated_op_header(orders, op_number, copy_name, styles["header"], CONSOLIDATED_HEADER_COL_WIDTHS))
+        if family_config.top_note:
+            elements.extend(build_note_box(family_config.top_note, styles, content_width))
         operations = family_config.operations.get(copy_key)
         if operations:
             elements.extend(build_operations_table(
@@ -590,6 +613,8 @@ def generate_pdf(client_name, order, items_df, total_planned, output_dir, family
 
     for copy_key, copy_name in family_config.copies.items():
         elements.append(build_op_header(client_name, order, copy_name, styles["header"], header_widths))
+        if family_config.top_note:
+            elements.extend(build_note_box(family_config.top_note, styles, content_width))
         operations = family_config.operations.get(copy_key)
         if operations:
             elements.extend(build_operations_table(operations, styles, total_width=content_width, min_cols=min_cols))
