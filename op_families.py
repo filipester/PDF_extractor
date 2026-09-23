@@ -102,8 +102,8 @@ def _parse_grampo_description(desc):
 
 
 def _load_grampo_dimension_table(dimension_path):
-    """Reads the Bitola/Abertura/Mod. -> mm "recipe" (cortes_grampo.xlsx)."""
-    cut_sizes = pd.read_excel(dimension_path)
+    """Reads the Bitola/Abertura/Mod. -> mm "recipe" (cortes_grampo.csv)."""
+    cut_sizes = pd.read_csv(dimension_path, encoding="utf-8-sig")
     cut_sizes[["Bitola", "Abertura", "Base", "Mod."]] = cut_sizes['Grampo'].str.split('x', expand=True)
     cut_sizes['mm'] = cut_sizes['mm'].astype(int)
     cut_sizes['Abertura'] = cut_sizes['Abertura'].astype(str).str.strip()
@@ -123,7 +123,7 @@ def _auto_register_grampo(newly_resolved, code_keyed_path):
     OP-facing warning text for each code registered this run.
     """
     if code_keyed_path.exists():
-        reference = pd.read_excel(code_keyed_path, dtype={"Produto": str})
+        reference = pd.read_csv(code_keyed_path, encoding="utf-8-sig", dtype={"Produto": str})
     else:
         reference = pd.DataFrame(columns=_GRAMPO_CODE_KEYED_COLUMNS)
 
@@ -134,7 +134,7 @@ def _auto_register_grampo(newly_resolved, code_keyed_path):
 
     reference = pd.concat([reference, new_rows], ignore_index=True)
     reference = reference.drop_duplicates(subset="Produto", keep="last")
-    reference.to_excel(code_keyed_path, index=False)
+    reference.to_csv(code_keyed_path, index=False, encoding="utf-8-sig")
 
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     log_path = code_keyed_path.parent / "log_autocadastro_grampo.csv"
@@ -152,21 +152,21 @@ def _auto_register_grampo(newly_resolved, code_keyed_path):
 def process_grampo(data, reference_path):
     """Looks Grampo codes up by Produto against the code-keyed reference
     first (fast, no parsing). A code not found there falls back to parsing
-    its description and merging against cortes_grampo.xlsx (the Bitola/
+    its description and merging against cortes_grampo.csv (the Bitola/
     Abertura/Mod -> mm "recipe") — same approach this family always used.
     Anything the fallback resolves gets auto-registered back into the
     code-keyed reference (status="auto") so it's a straight lookup next time.
     A code that fails both (unparseable description, or a genuinely new
-    Bitola/Abertura/Mod combo not yet in cortes_grampo.xlsx) prints the usual
+    Bitola/Abertura/Mod combo not yet in cortes_grampo.csv) prints the usual
     warning and is dropped, same as before.
     """
     from op_common import round_to_5
 
     code_keyed_path = reference_path
-    dimension_path = reference_path.parent / "cortes_grampo.xlsx"
+    dimension_path = reference_path.parent / "cortes_grampo.csv"
 
     if code_keyed_path.exists():
-        reference = pd.read_excel(code_keyed_path, dtype={"Produto": str, "Abertura": str})
+        reference = pd.read_csv(code_keyed_path, encoding="utf-8-sig", dtype={"Produto": str, "Abertura": str})
         reference["Produto"] = reference["Produto"].str.strip()
         reference["Bitola"] = reference["Bitola"].str.strip()
         reference["Abertura"] = reference["Abertura"].str.strip()
@@ -242,7 +242,7 @@ GRAMPO_CONFIG = FamilyConfig(
     key="grampo",
     label="GRAMPO",
     match_keywords=["GRAMPO"],
-    reference_file="cortes_grampo_por_codigo.xlsx",
+    reference_file="cortes_grampo_por_codigo.csv",
     process_fn=process_grampo,
     columns=[
         ("PROD.", "Produto", "cell", None),
@@ -430,7 +430,7 @@ PINO_CENTRO_CONFIG = FamilyConfig(
 
 
 def process_pino_balanca(data, excel_path):
-    reference = pd.read_excel(excel_path, dtype={"Produto": str})
+    reference = pd.read_csv(excel_path, encoding="utf-8-sig", dtype={"Produto": str})
     reference["Produto"] = reference["Produto"].astype(str).str.strip()
 
     warnings = []
@@ -480,7 +480,7 @@ PINO_BALANCA_CONFIG = FamilyConfig(
     key="pino_balanca",
     label="PINO BALANÇA",
     match_keywords=["PINO BALAN"],
-    reference_file="cortes_pino_balanca.xlsx",
+    reference_file="cortes_pino_balanca.csv",
     process_fn=process_pino_balanca,
     columns=[
         ("PROD.", "Produto", "cell", None),
