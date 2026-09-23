@@ -441,9 +441,10 @@ def consolidate_items(items_with_source, qty_column="Qtd."):
     return consolidated.sort_values(by="Corte", ascending=False)
 
 
-def generate_consolidated_pdf(orders, op_number, items_df, total_planned, output_dir, family_config):
+def generate_consolidated_pdf(orders, op_number, items_df, total_planned, output_dir, family_config, warnings=None):
     styles = build_styles()
     elements = []
+    content_width = 750 if family_config.landscape else 450
 
     for copy_key, copy_name in family_config.copies.items():
         elements.append(build_consolidated_op_header(orders, op_number, copy_name, styles["header"], CONSOLIDATED_HEADER_COL_WIDTHS))
@@ -451,7 +452,7 @@ def generate_consolidated_pdf(orders, op_number, items_df, total_planned, output
         if operations:
             elements.extend(build_operations_table(
                 operations, styles,
-                total_width=750 if family_config.landscape else 450,
+                total_width=content_width,
                 min_cols=4 if family_config.landscape else 3,
             ))
         elements.extend(build_items_tables(
@@ -461,6 +462,7 @@ def generate_consolidated_pdf(orders, op_number, items_df, total_planned, output
             row_valign="MIDDLE" if family_config.center_rows else "TOP"
         ))
         elements.extend(build_conference_summary(total_planned, styles, CONFERENCE_COL_WIDTHS))
+        elements.extend(build_warnings_section(warnings, styles, content_width))
         elements.append(PageBreak())
 
     current_date = datetime.now().strftime("%Y-%m-%d")
@@ -544,7 +546,40 @@ def build_conference_summary(total_planned, styles, col_widths):
     return [Spacer(1, 6 * mm), table]
 
 
-def generate_pdf(client_name, order, items_df, total_planned, output_dir, family_config):
+def build_warnings_section(warnings, styles, total_width):
+    """"Avisos:" box at the bottom of an OP — items that got dropped (missing/
+    pendente reference) or Grampo codes auto-registered this run. Empty list
+    means no section at all, not an empty box.
+    """
+    if not warnings:
+        return []
+
+    elements = [Spacer(1, 4 * mm)]
+
+    header = Table([[Paragraph("Avisos:", styles["header"])]], colWidths=[total_width])
+    header.setStyle(TableStyle([
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
+        ('BACKGROUND', (0, 0), (-1, -1), colors.whitesmoke),
+        ('LEFTPADDING', (0, 0), (-1, -1), 6),
+        ('TOPPADDING', (0, 0), (-1, -1), 4),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+    ]))
+    elements.append(header)
+
+    rows = [[Paragraph(f"- {warning}", styles["cell"])] for warning in warnings]
+    body = Table(rows, colWidths=[total_width])
+    body.setStyle(TableStyle([
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
+        ('LEFTPADDING', (0, 0), (-1, -1), 6),
+        ('TOPPADDING', (0, 0), (-1, -1), 3),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
+    ]))
+    elements.append(body)
+
+    return elements
+
+
+def generate_pdf(client_name, order, items_df, total_planned, output_dir, family_config, warnings=None):
     styles = build_styles()
     elements = []
 
@@ -565,6 +600,7 @@ def generate_pdf(client_name, order, items_df, total_planned, output_dir, family
             row_valign="MIDDLE" if family_config.center_rows else "TOP"
         ))
         elements.extend(build_conference_summary(total_planned, styles, conference_widths))
+        elements.extend(build_warnings_section(warnings, styles, content_width))
         elements.append(PageBreak())
 
     safe_client_name = clean_client_name(client_name or "Unknown")

@@ -7,6 +7,7 @@
 
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Callable, Optional
 
 import pandas as pd
@@ -95,55 +96,148 @@ def _parse_grampo_description(desc):
         return pd.Series([None, None, None, None])
 
 
-def process_grampo(data, excel_path):
-    from op_common import round_to_5
-
-    # get cut sizes from excel data base
-    cut_sizes = pd.read_excel(excel_path)
+def _load_grampo_dimension_table(dimension_path):
+    """Reads the Bitola/Abertura/Mod. -> mm "recipe" (cortes_grampo.xlsx)."""
+    cut_sizes = pd.read_excel(dimension_path)
     cut_sizes[["Bitola", "Abertura", "Base", "Mod."]] = cut_sizes['Grampo'].str.split('x', expand=True)
-    cut_sizes.drop(columns='Grampo', inplace=True)
     cut_sizes['mm'] = cut_sizes['mm'].astype(int)
     cut_sizes['Abertura'] = cut_sizes['Abertura'].astype(str).str.strip()
     cut_sizes['Bitola'] = cut_sizes['Bitola'].str.strip()
     cut_sizes['Mod.'] = cut_sizes['Mod.'].str.strip().str.upper()
-    cols = [col for col in cut_sizes.columns if col != 'mm'] + ['mm']
-    cut_sizes = cut_sizes[cols]
+    cut_sizes['Base'] = pd.to_numeric(cut_sizes['Base'], errors='coerce')
+    return cut_sizes
 
-    # merge data frames and calculate lenghts
+
+_GRAMPO_CODE_KEYED_COLUMNS = ["Produto", "Descrição", "Bitola", "Abertura", "Mod.", "Corte", "status"]
+
+
+def _auto_register_grampo(newly_resolved, code_keyed_path):
+    """Appends newly-resolved Grampo codes to the code-keyed reference file
+    (status="auto") and to a dated log, so a code parsed live on the shop
+    floor doesn't need to be re-parsed on every future order. Returns the
+    OP-facing warning text for each code registered this run.
+    """
+    if code_keyed_path.exists():
+        reference = pd.read_excel(code_keyed_path, dtype={"Produto": str})
+    else:
+        reference = pd.DataFrame(columns=_GRAMPO_CODE_KEYED_COLUMNS)
+
+    new_rows = newly_resolved.copy()
+    new_rows["status"] = "auto"
+    new_rows["Corte"] = new_rows["Corte"].astype(int)
+    new_rows = new_rows[_GRAMPO_CODE_KEYED_COLUMNS]
+
+    reference = pd.concat([reference, new_rows], ignore_index=True)
+    reference = reference.drop_duplicates(subset="Produto", keep="last")
+    reference.to_excel(code_keyed_path, index=False)
+
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    log_path = code_keyed_path.parent / "log_autocadastro_grampo.csv"
+    log_rows = new_rows.assign(timestamp=timestamp)[["timestamp"] + _GRAMPO_CODE_KEYED_COLUMNS]
+    log_rows.to_csv(log_path, mode="a", header=not log_path.exists(), index=False, encoding="utf-8-sig")
+
+    messages = []
+    for _, r in new_rows.iterrows():
+        message = f"Código {r['Produto']} autocadastrado na base (Corte={int(r['Corte'])}mm, calculado a partir da descrição)."
+        print(f"[INFO] Grampo: {message}")
+        messages.append(message)
+    return messages
+
+
+def process_grampo(data, reference_path):
+    """Looks Grampo codes up by Produto against the code-keyed reference
+    first (fast, no parsing). A code not found there falls back to parsing
+    its description and merging against cortes_grampo.xlsx (the Bitola/
+    Abertura/Mod -> mm "recipe") — same approach this family always used.
+    Anything the fallback resolves gets auto-registered back into the
+    code-keyed reference (status="auto") so it's a straight lookup next time.
+    A code that fails both (unparseable description, or a genuinely new
+    Bitola/Abertura/Mod combo not yet in cortes_grampo.xlsx) prints the usual
+    warning and is dropped, same as before.
+    """
+    from op_common import round_to_5
+
+    code_keyed_path = reference_path
+    dimension_path = reference_path.parent / "cortes_grampo.xlsx"
+
+    if code_keyed_path.exists():
+        reference = pd.read_excel(code_keyed_path, dtype={"Produto": str, "Abertura": str})
+        reference["Produto"] = reference["Produto"].str.strip()
+        reference["Bitola"] = reference["Bitola"].str.strip()
+        reference["Abertura"] = reference["Abertura"].str.strip()
+        reference["Mod."] = reference["Mod."].str.strip().str.upper()
+    else:
+        reference = pd.DataFrame(columns=_GRAMPO_CODE_KEYED_COLUMNS)
+
+    warnings = []
+
     production_order = pd.DataFrame(data, columns=["Produto", "Descrição", "Qtd."])
+    production_order["Produto"] = production_order["Produto"].astype(str).str.strip()
     ubolts = production_order[production_order['Descrição'].str.contains('GRAMPO', case=False, na=False)].copy()
     if ubolts.empty:
-        return None, None
-    ubolts[['Bitola', 'Abertura', 'Comp.', 'Mod.']] = ubolts['Descrição'].apply(_parse_grampo_description)
-    ubolts['Mat.'] = ubolts['Bitola'].map(_GRAMPO_MATERIALS)
+        return None, None, warnings
 
-    ubolts = ubolts.merge(cut_sizes[["Bitola", "Abertura", "Base", "Mod.", "mm"]], on=["Bitola", "Abertura", "Mod."], how="left")
+    ubolts = ubolts.merge(
+        reference[["Produto", "Bitola", "Abertura", "Mod.", "Corte"]],
+        on="Produto",
+        how="left",
+    )
 
-    ubolts["Comp."] = pd.to_numeric(ubolts["Comp."], errors="coerce")
-    ubolts["Base"] = pd.to_numeric(ubolts["Base"], errors="coerce")
+    unresolved_mask = ubolts["Corte"].isna()
+    if unresolved_mask.any() and dimension_path.exists():
+        cut_sizes = _load_grampo_dimension_table(dimension_path)
 
-    missing = ubolts[ubolts[["mm", "Base", "Comp."]].isna().any(axis=1)]
+        unresolved = ubolts[unresolved_mask].copy()
+        unresolved["_row_id"] = unresolved.index
+        unresolved[['Bitola', 'Abertura', 'Comp.', 'Mod.']] = unresolved['Descrição'].apply(_parse_grampo_description)
+        unresolved['Comp.'] = pd.to_numeric(unresolved['Comp.'], errors='coerce')
+        unresolved = unresolved.merge(
+            cut_sizes[["Bitola", "Abertura", "Base", "Mod.", "mm"]],
+            on=["Bitola", "Abertura", "Mod."],
+            how="left",
+        )
+
+        computable = unresolved[["mm", "Base", "Comp."]].notna().all(axis=1)
+        unresolved.loc[computable, "Corte"] = (
+            unresolved.loc[computable, "mm"] + 2 * (unresolved.loc[computable, "Comp."] - unresolved.loc[computable, "Base"])
+        ).apply(round_to_5)
+
+        unresolved = unresolved.set_index("_row_id")
+        for col in ["Bitola", "Abertura", "Mod.", "Corte"]:
+            ubolts.loc[unresolved.index, col] = unresolved[col]
+
+        newly_resolved = unresolved.loc[unresolved["Corte"].notna(), ["Produto", "Descrição", "Bitola", "Abertura", "Mod.", "Corte"]]
+        newly_resolved = newly_resolved.drop_duplicates(subset="Produto")
+        if not newly_resolved.empty:
+            warnings.extend(_auto_register_grampo(newly_resolved, code_keyed_path))
+
+    missing = ubolts[ubolts["Corte"].isna()]
     if not missing.empty:
         missing_codes = missing["Produto"].unique()
-        print(f"[AVISO] Códigos de Grampo sem referência em {excel_path.name} (ou descrição não reconhecida): {', '.join(missing_codes)}")
+        print(f"[AVISO] Códigos de Grampo sem referência em {code_keyed_path.name} (nem por código, nem por descrição/dimensão): {', '.join(missing_codes)}")
+        for code in missing_codes:
+            warnings.append(f"Código {code} sem referência (nem por código, nem por descrição/dimensão) — item não incluído nesta OP.")
 
-    ubolts = ubolts.dropna(subset=['mm', 'Base', 'Comp.'])
-    ubolts["Corte"] = ubolts["mm"] + 2 * (ubolts["Comp."] - ubolts["Base"])
-    ubolts["Corte"] = ubolts["Corte"].apply(round_to_5)
+    ubolts = ubolts.dropna(subset=["Corte"])
+    if ubolts.empty:
+        return None, None, warnings
+
+    ubolts["Mat."] = ubolts["Bitola"].map(_GRAMPO_MATERIALS)
+    ubolts["Corte"] = ubolts["Corte"].astype(int)
 
     output_columns = ["Produto", "Mat.", "Descrição", "Qtd.", "Corte", "Bitola", "Abertura", "Mod."]
     ubolts = ubolts[output_columns]
     ubolts = ubolts.assign(Produzido="")
     ubolts = ubolts.sort_values(by="Corte", ascending=False)
     total_planned = int(ubolts["Qtd."].sum())
-    return ubolts, total_planned
+    return ubolts, total_planned, warnings
 
 
 GRAMPO_CONFIG = FamilyConfig(
     key="grampo",
     label="GRAMPO",
     match_keywords=["GRAMPO"],
-    reference_file="cortes_grampo.xlsx",
+    reference_file="cortes_grampo_por_codigo.xlsx",
     process_fn=process_grampo,
     columns=[
         ("PROD.", "Produto", "cell", None),
@@ -234,13 +328,15 @@ def process_pino_centro(data, reference_path):
         "comprimento_rosca_mm": "Comprimento Rosca",
     })
 
+    warnings = []
+
     production_order = pd.DataFrame(data, columns=["Produto", "Descrição", "Qtd."])
     production_order["Produto"] = production_order["Produto"].astype(str).str.strip()
     pinos = production_order[
         production_order['Descrição'].str.contains('PINO DE CENTRO', case=False, na=False)
     ].copy()
     if pinos.empty:
-        return None, None
+        return None, None, warnings
 
     pinos = pinos.merge(
         reference[[
@@ -254,14 +350,18 @@ def process_pino_centro(data, reference_path):
     not_in_reference = pinos.loc[pinos["status"].isna(), "Produto"].unique()
     if len(not_in_reference):
         print(f"[AVISO] Códigos de Pino de Centro sem referência em {reference_path.name}: {', '.join(not_in_reference)}")
+        for code in not_in_reference:
+            warnings.append(f"Código {code} sem referência — item não incluído nesta OP.")
 
     pendentes = pinos.loc[pinos["status"] == "pendente", "Produto"].unique()
     if len(pendentes):
         print(f"[AVISO] Códigos de Pino de Centro pendentes de confirmação em {reference_path.name}: {', '.join(pendentes)}")
+        for code in pendentes:
+            warnings.append(f"Código {code} pendente de confirmação na base — item não incluído nesta OP.")
 
     pinos = pinos.dropna(subset=["Bitola", "Cabeça", "Corte"])
     if pinos.empty:
-        return None, None
+        return None, None, warnings
 
     pinos["Corte"] = pinos["Corte"].round().astype(int)
     pinos["Diâmetro Corpo"] = pinos["Bitola"].apply(lambda b: _corpo_rosca_range(b, "corpo"))
@@ -276,7 +376,7 @@ def process_pino_centro(data, reference_path):
     pinos = pinos.sort_values(by="Corte", ascending=False)
 
     total_planned = int(pinos["Qtd."].sum())
-    return pinos, total_planned
+    return pinos, total_planned, warnings
 
 
 PINO_CENTRO_CONFIG = FamilyConfig(
@@ -328,13 +428,15 @@ def process_pino_balanca(data, excel_path):
     reference = pd.read_excel(excel_path, dtype={"Produto": str})
     reference["Produto"] = reference["Produto"].astype(str).str.strip()
 
+    warnings = []
+
     production_order = pd.DataFrame(data, columns=["Produto", "Descrição", "Qtd."])
     production_order["Produto"] = production_order["Produto"].astype(str).str.strip()
     pinos = production_order[
         production_order['Descrição'].str.contains('PINO BALAN', case=False, na=False)
     ].copy()
     if pinos.empty:
-        return None, None
+        return None, None, warnings
 
     pinos = pinos.merge(
         reference[["Produto", "Bitola", "Comprimento", "Corte", "Processos"]],
@@ -345,10 +447,12 @@ def process_pino_balanca(data, excel_path):
     missing = pinos.loc[pinos["Corte"].isna(), "Produto"].unique()
     if len(missing):
         print(f"[AVISO] Códigos de Pino Balança sem referência em {excel_path.name}: {', '.join(missing)}")
+        for code in missing:
+            warnings.append(f"Código {code} sem referência — item não incluído nesta OP.")
 
     pinos = pinos.dropna(subset=["Bitola", "Comprimento", "Corte"])
     if pinos.empty:
-        return None, None
+        return None, None, warnings
 
     output_columns = ["Produto", "Descrição", "Qtd.", "Corte", "Bitola", "Comprimento", "Processos"]
     pinos = pinos[output_columns]
@@ -356,7 +460,7 @@ def process_pino_balanca(data, excel_path):
     pinos = pinos.sort_values(by="Corte", ascending=False)
 
     total_planned = int(pinos["Qtd."].sum())
-    return pinos, total_planned
+    return pinos, total_planned, warnings
 
 
 # Unlike GRAMPO/PINO DE CENTRO, machining processes for Pino Balança aren't

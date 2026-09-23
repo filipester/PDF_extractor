@@ -66,11 +66,15 @@ def main():
 
         if config.consolidate_orders:
             rows = []
+            all_warnings = []
             for _, client_name, order, data in extracted:
-                items_df, _ = config.process_fn(data, reference_path)
+                items_df, _, warnings = config.process_fn(data, reference_path)
+                all_warnings.extend(warnings)
                 if items_df is None:
                     continue
                 rows.append(items_df.assign(Pedido=order, Cliente=client_name))
+
+            all_warnings = list(dict.fromkeys(all_warnings))  # de-dupe, keep order
 
             if not rows:
                 print(f"[INFO] Nenhum pedido com {config.label} nesta pasta. Pulando.")
@@ -113,7 +117,7 @@ def main():
 
             consolidated_df = consolidate_items(all_items)
             total_planned = int(consolidated_df["Qtd."].sum())
-            op_path = generate_consolidated_pdf(orders, op_number, consolidated_df, total_planned, output_dir, config)
+            op_path = generate_consolidated_pdf(orders, op_number, consolidated_df, total_planned, output_dir, config, warnings=all_warnings)
             print(f"OP consolidada Nº {op_number} salva em {op_path}")
 
             if is_new_number:
@@ -121,14 +125,14 @@ def main():
             save_pedido_history(history_path, orders, op_number)
         else:
             for _, client_name, order, data in extracted:
-                items_df, total_planned = config.process_fn(data, reference_path)
+                items_df, total_planned, warnings = config.process_fn(data, reference_path)
 
                 if items_df is None:
                     print(f"[INFO] Pedido {order} não tem {config.label}. Pulando.")
                     continue
 
                 output_dir.mkdir(exist_ok=True)
-                output_pdf_path = generate_pdf(client_name, order, items_df, total_planned, output_dir, config)
+                output_pdf_path = generate_pdf(client_name, order, items_df, total_planned, output_dir, config, warnings=warnings)
                 print(f"Data saved to {output_pdf_path}")
 
 
