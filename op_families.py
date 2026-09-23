@@ -50,6 +50,14 @@ class FamilyConfig:
     # from weeks ago gets flagged instead of silently duplicating production.
     # Only meaningful when consolidate_orders is True.
     pedido_history_file: Optional[str] = None
+    # When True, the OP page is landscape A4 instead of portrait — for families
+    # whose item table has enough columns that portrait cramps them onto
+    # multiple wrapped lines. table_col_widths must sum to 750 instead of 450.
+    landscape: bool = False
+    # When True, item table rows are vertically centered instead of top-aligned
+    # — reads better once item_detail_column adds a taller checklist row under
+    # each single-line item row.
+    center_rows: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -113,6 +121,12 @@ def process_grampo(data, excel_path):
 
     ubolts["Comp."] = pd.to_numeric(ubolts["Comp."], errors="coerce")
     ubolts["Base"] = pd.to_numeric(ubolts["Base"], errors="coerce")
+
+    missing = ubolts[ubolts[["mm", "Base", "Comp."]].isna().any(axis=1)]
+    if not missing.empty:
+        missing_codes = missing["Produto"].unique()
+        print(f"[AVISO] Códigos de Grampo sem referência em {excel_path.name} (ou descrição não reconhecida): {', '.join(missing_codes)}")
+
     ubolts = ubolts.dropna(subset=['mm', 'Base', 'Comp.'])
     ubolts["Corte"] = ubolts["mm"] + 2 * (ubolts["Comp."] - ubolts["Base"])
     ubolts["Corte"] = ubolts["Corte"].apply(round_to_5)
@@ -161,26 +175,64 @@ GRAMPO_CONFIG = FamilyConfig(
 # PINO DE CENTRO — like PINO BALANÇA, looked up by product code rather than
 # parsed from the description. The reference (Base de dados/pino_de_centro_
 # para_producao.csv) is code-keyed and already carries Bitola/Cabeça (split
-# from its "tipo_rosca_cabeca" column) and Corte (its "comprimento_bruto_mm"),
-# each cross-checked by hand against a separate technical table — a "status"
-# column of "confirmado"/"pendente" marks which codes are actually usable yet.
-# Only "Comp." (the ordered length in inches, e.g. the 4 in X 4" CB) still
-# comes from the description — it's purely cosmetic display, not looked up on.
+# from its "tipo_rosca_cabeca" column), Corte (its "comprimento_bruto_mm"),
+# and the machining specs the shop floor actually needs (head height/diameter,
+# body diameter, thread diameter/length), each cross-checked by hand against a
+# separate technical table — a "status" column of "confirmado"/"pendente"
+# marks which codes are actually usable yet.
 # ---------------------------------------------------------------------------
 
-_PINO_CENTRO_COMP_PATTERN = re.compile(r'PINO DE CENTRO\s+(?:M\s?\d+|\d+/\d+")\s*[Xx]\s*(\d+)', re.IGNORECASE)
+
+def _mm_format(v):
+    return "" if pd.isna(v) else f"{v:.2f}".replace(".", ",")
 
 
-def _parse_pino_centro_comp(desc):
-    match = _PINO_CENTRO_COMP_PATTERN.search(desc)
-    return match.group(1) if match else None
+# Diâmetro Corpo/Rosca tolerance windows, confirmed by hand per Bitola (not
+# per code — every code sharing a Bitola shares these). NOTE: the CSV's own
+# "diametro_rosca_mm" column is actually the nominal Corpo diameter (its
+# values match this table's Corpo midpoints almost exactly), not a real
+# thread-turning diameter — don't reuse it for "Diâmetro Rosca".
+#
+# Diâmetro Rosca here is smaller than Corpo because these threads are
+# laminadas (rolled), not cut: the shaft is squeezed between roller dies
+# shaped like the thread profile, which extrudes material both outward and
+# inward to form the crests/roots. So the pre-rolling ("primitivo") diameter
+# is deliberately below the finished major diameter — this isn't a
+# measurement of the finished thread, it's the target turning diameter
+# *before* rolling.
+#
+# Bitolas not listed here (7/16") are still unconfirmed — leave blank rather
+# than guess.
+_PINO_CENTRO_CORPO_ROSCA = {
+    "9/16\"": {"corpo": (0, 0), "rosca": (0, 0)},
+    "M 12": {"corpo": (0, 0), "rosca": (0, 0)},
+    "1/2\"": {"corpo": (0, 0), "rosca": (0, 0)},
+    "M 10": {"corpo": (0, 0), "rosca": (0, 0)},
+    "M 14": {"corpo": (0, 0), "rosca": (0, 0)},
+    "5/8\"": {"corpo": (0, 0), "rosca": (0, 0)},
+    "3/8\"": {"corpo": (0, 0), "rosca": (0, 0)},
+    "M 18": {"corpo": (0, 0), "rosca": (0, 0)},
+}
+
+
+def _corpo_rosca_range(bitola, key):
+    spec = _PINO_CENTRO_CORPO_ROSCA.get(bitola)
+    if not spec:
+        return ""
+    low, high = spec[key]
+    return f"{_mm_format(low)}-{_mm_format(high)}"
 
 
 def process_pino_centro(data, reference_path):
     reference = pd.read_csv(reference_path, encoding="utf-8-sig", dtype={"codigo": str})
     reference["Produto"] = reference["codigo"].str.zfill(8)
     reference[["Bitola", "Cabeça"]] = reference["tipo_rosca_cabeca"].str.rsplit(" ", n=1, expand=True)
-    reference = reference.rename(columns={"comprimento_bruto_mm": "Corte"})
+    reference = reference.rename(columns={
+        "comprimento_bruto_mm": "Corte",
+        "altura_cabeca_mm": "Altura Cabeça",
+        "diametro_cabeca_mm": "Diâmetro Cabeça",
+        "comprimento_rosca_mm": "Comprimento Rosca",
+    })
 
     production_order = pd.DataFrame(data, columns=["Produto", "Descrição", "Qtd."])
     production_order["Produto"] = production_order["Produto"].astype(str).str.strip()
@@ -191,7 +243,10 @@ def process_pino_centro(data, reference_path):
         return None, None
 
     pinos = pinos.merge(
-        reference[["Produto", "Bitola", "Cabeça", "Corte", "status"]],
+        reference[[
+            "Produto", "Bitola", "Cabeça", "Corte", "status",
+            "Altura Cabeça", "Diâmetro Cabeça", "Comprimento Rosca",
+        ]],
         on="Produto",
         how="left",
     )
@@ -209,9 +264,13 @@ def process_pino_centro(data, reference_path):
         return None, None
 
     pinos["Corte"] = pinos["Corte"].round().astype(int)
-    pinos["Comp."] = pd.to_numeric(pinos["Descrição"].apply(_parse_pino_centro_comp), errors="coerce")
+    pinos["Diâmetro Corpo"] = pinos["Bitola"].apply(lambda b: _corpo_rosca_range(b, "corpo"))
+    pinos["Diâmetro Rosca"] = pinos["Bitola"].apply(lambda b: _corpo_rosca_range(b, "rosca"))
 
-    output_columns = ["Produto", "Descrição", "Qtd.", "Corte", "Bitola", "Comp.", "Cabeça"]
+    output_columns = [
+        "Produto", "Descrição", "Qtd.", "Corte", "Bitola", "Cabeça",
+        "Altura Cabeça", "Diâmetro Cabeça", "Diâmetro Corpo", "Diâmetro Rosca", "Comprimento Rosca",
+    ]
     pinos = pinos[output_columns]
     pinos = pinos.assign(Produzido="")
     pinos = pinos.sort_values(by="Corte", ascending=False)
@@ -229,14 +288,19 @@ PINO_CENTRO_CONFIG = FamilyConfig(
     columns=[
         ("PROD.", "Produto", "cell", None),
         ("DESCRIÇÃO", "Descrição", "cell", None),
-        ("COMP.", "Comp.", "center", lambda v: f'{int(v)}"'),
+        ("ALT. CABEÇA", "Altura Cabeça", "center", _mm_format),
+        ("DIÂM. CABEÇA", "Diâmetro Cabeça", "center", _mm_format),
+        ("DIÂM. CORPO", "Diâmetro Corpo", "center", None),
+        ("DIÂM. ROSCA", "Diâmetro Rosca", "center", None),
+        ("COMP. ROSCA", "Comprimento Rosca", "center", _mm_format),
         ("QTD.", "Qtd.", "center", None),
         ("CORTE", "Corte", "center", None),
         ("PRODUZ.", "Produzido", "center", None),
     ],
     group_by=["Bitola", "Cabeça"],
     group_label=lambda k: f"{k[0]} {k[1]}",
-    table_col_widths=[55, 195, 50, 45, 55, 50],
+    table_col_widths=[65, 155, 65, 65, 95, 95, 65, 45, 50, 50],
+    landscape=True,
     operations={
         "producao": ["Corte", "Torneamento", "Laminação", "Enegrecimento"],
         "conferencia": ["Corte", "Torneamento", "Laminação", "Enegrecimento"],
@@ -326,6 +390,7 @@ PINO_BALANCA_CONFIG = FamilyConfig(
     output_prefix="OP Pino Balança",
     output_dir_name="OPs de Pinos Balança",
     item_detail_column="Processos",
+    center_rows=True,
     consolidate_orders=True,
     op_counter_file="proximo_numero_op_pino_balanca.txt",
     pedido_history_file="pedidos_processados_pino_balanca.txt",

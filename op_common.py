@@ -7,15 +7,18 @@ from datetime import datetime
 
 import pandas as pd
 import pdfplumber
-from reportlab.lib.pagesizes import A4
+from reportlab.lib.pagesizes import A4, landscape
 from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, PageBreak
 from reportlab.lib import colors
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import mm
 
-# HEADERS (MUST SUM 450)
+# HEADERS (MUST SUM 450) — portrait A4 content width
 HEADER_COL_WIDTHS = [60, 50, 220, 60, 60]
 CONFERENCE_COL_WIDTHS = [150, 150, 150]
+# Same header, proportionally widened for landscape A4 (MUST SUM 750)
+LANDSCAPE_HEADER_COL_WIDTHS = [100, 80, 370, 100, 100]
+LANDSCAPE_CONFERENCE_COL_WIDTHS = [250, 250, 250]
 
 
 def round_to_5(x):
@@ -182,51 +185,74 @@ def build_op_header(client_name: str, order: str, copy_name: str, header_style: 
     return header_table
 
 
-def build_operations_table(operations, styles):
+def build_checklist_row(items, styles, total_width, cols=None, grid=False):
+    """A single row of checkbox+label cells, evenly spaced across total_width.
+
+    Shared by the top-of-page operations checklist and the per-item process
+    checklist (Pino Balança's item_detail_column) — same visual language,
+    different context.
+    """
+    cols = cols or len(items)
+    padded = list(items) + [""] * (cols - len(items))
+    row_cells = []
+
+    for item in padded:
+        if item:
+            cell = Table(
+                [[
+                    draw_checkbox(8),
+                    Paragraph(item, styles["cell"])
+                ]],
+                colWidths=[14, None],
+                style=TableStyle([
+                    ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                    ('LEFTPADDING', (0, 0), (-1, -1), 4),
+                    ('RIGHTPADDING', (0, 0), (-1, -1), 4),
+                    ('TOPPADDING', (0, 0), (-1, -1), 2),
+                    ('BOTTOMPADDING', (0, 0), (-1, -1), 2),
+                ])
+            )
+            row_cells.append(cell)
+        else:
+            row_cells.append("")
+
+    col_widths = [total_width / cols] * cols
+
+    style_cmds = [('VALIGN', (0, 0), (-1, -1), 'MIDDLE')]
+    if grid:
+        style_cmds.append(('GRID', (0, 0), (-1, -1), 0.5, colors.black))
+
+    table = Table([row_cells], colWidths=col_widths)
+    table.setStyle(TableStyle(style_cmds))
+    return table
+
+
+def build_operations_table(operations, styles, total_width=450, min_cols=3):
     elements = []
 
-    rows, cols = split_operations(operations, min_cols=3)
-
-    table_data = []
+    rows, cols = split_operations(operations, min_cols=min_cols)
 
     for row in rows:
-        padded = row + [""] * (cols - len(row))
-        row_cells = []
+        elements.append(build_checklist_row(row, styles, total_width, cols=cols, grid=True))
 
-        for op in padded:
-            if op:
-                cell = Table(
-                    [[
-                        draw_checkbox(8),
-                        Paragraph(op, styles["cell"])
-                    ]],
-                    colWidths=[14, None],
-                    style=TableStyle([
-                        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-                        ('LEFTPADDING', (0, 0), (-1, -1), 4),
-                        ('RIGHTPADDING', (0, 0), (-1, -1), 4),
-                        ('TOPPADDING', (0, 0), (-1, -1), 2),
-                        ('BOTTOMPADDING', (0, 0), (-1, -1), 2),
-                    ])
-                )
-                row_cells.append(cell)
-            else:
-                row_cells.append("")
-
-        table_data.append(row_cells)
-
-    col_widths = [450 / cols] * cols
-
-    table = Table(table_data, colWidths=col_widths)
-    table.setStyle(TableStyle([
-        ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
-        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-    ]))
-
-    elements.append(table)
     elements.append(Spacer(1, 4 * mm))
 
     return elements
+
+
+_NUMBERED_ITEM_RE = re.compile(r'^\d+\.\s')
+
+
+def _split_numbered_list(text, sep=", "):
+    """Splits a "1. Foo, 2. Bar" string into ["1. Foo", "2. Bar"] for
+    checklist rendering — returns None if it doesn't look like a numbered
+    list (e.g. a free-text PENDENTE note), so callers can fall back to
+    plain text instead of garbling it.
+    """
+    parts = [p.strip() for p in text.split(sep)]
+    if parts and all(_NUMBERED_ITEM_RE.match(p) for p in parts):
+        return parts
+    return None
 
 
 def _default_format(value):
@@ -235,7 +261,7 @@ def _default_format(value):
     return str(value)
 
 
-def build_items_tables(items_df, styles, table_col_widths, columns, group_by, group_label, item_detail_column=None):
+def build_items_tables(items_df, styles, table_col_widths, columns, group_by, group_label, item_detail_column=None, row_valign="TOP"):
     """Generic, family-agnostic item table builder.
 
     columns: ordered list of (header_label, df_column_name, align, formatter)
@@ -244,9 +270,14 @@ def build_items_tables(items_df, styles, table_col_widths, columns, group_by, gr
     group_by: list of column names to group rows under a section header.
     group_label: callable(key_tuple) -> str, formats the section header text.
     item_detail_column: optional df column name; when given and non-empty for a row,
-        an extra full-width row is inserted below that item with its text (e.g. a
-        per-item process list for families where operations aren't uniform across
-        the whole order, unlike the shared top-of-page checklist).
+        an extra full-width row is inserted below that item (e.g. a per-item process
+        list for families where operations aren't uniform across the whole order,
+        unlike the shared top-of-page checklist). Rendered as its own checkbox
+        checklist when the text looks like a "1. Foo, 2. Bar" numbered list;
+        otherwise falls back to plain text (e.g. a free-text PENDENTE note).
+    row_valign: vertical alignment for every cell in the item table ("TOP" or
+        "MIDDLE") — MIDDLE reads better once a taller checklist detail row sits
+        under a single-line item row.
     """
     elements = []
 
@@ -289,13 +320,17 @@ def build_items_tables(items_df, styles, table_col_widths, columns, group_by, gr
                 detail_value = row.get(item_detail_column)
                 if pd.notna(detail_value) and str(detail_value).strip():
                     detail_row_indices.append(len(table_data))
-                    detail_cells = [Paragraph(f"Processos: {detail_value}", styles["detail"])]
-                    detail_cells += [""] * (len(columns) - 1)
-                    table_data.append(detail_cells)
+                    items = _split_numbered_list(str(detail_value))
+                    if items:
+                        detail_content = build_checklist_row(items, styles, sum(table_col_widths), cols=len(items))
+                    else:
+                        detail_content = Paragraph(f"Processos: {detail_value}", styles["detail"])
+                    detail_cells = [detail_content] + [""] * (len(columns) - 1)
+                    table_data.append(detail_cells) #type: ignore
 
         group_table = Table(table_data, colWidths=table_col_widths)
         table_style = [
-            ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+            ('VALIGN', (0, 0), (-1, -1), row_valign),
             ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
         ]
         for idx, (_, _, align, _) in enumerate(columns):
@@ -303,8 +338,11 @@ def build_items_tables(items_df, styles, table_col_widths, columns, group_by, gr
                 table_style.append(('ALIGN', (idx, 1), (idx, -1), 'CENTER'))
         for r in detail_row_indices:
             table_style.append(('SPAN', (0, r), (-1, r)))
-            table_style.append(('TOPPADDING', (0, r), (-1, r), 1))
-            table_style.append(('BOTTOMPADDING', (0, r), (-1, r), 3))
+            # Deliberate breathing room around the detail row — with short
+            # checklist labels there's no more text wrap forcing extra height,
+            # so this padding is what gives it visual separation instead.
+            table_style.append(('TOPPADDING', (0, r), (-1, r), 6))
+            table_style.append(('BOTTOMPADDING', (0, r), (-1, r), 8))
         group_table.setStyle(TableStyle(table_style))
 
         elements.extend([
@@ -411,18 +449,24 @@ def generate_consolidated_pdf(orders, op_number, items_df, total_planned, output
         elements.append(build_consolidated_op_header(orders, op_number, copy_name, styles["header"], CONSOLIDATED_HEADER_COL_WIDTHS))
         operations = family_config.operations.get(copy_key)
         if operations:
-            elements.extend(build_operations_table(operations, styles))
+            elements.extend(build_operations_table(
+                operations, styles,
+                total_width=750 if family_config.landscape else 450,
+                min_cols=4 if family_config.landscape else 3,
+            ))
         elements.extend(build_items_tables(
             items_df, styles, family_config.table_col_widths,
             family_config.columns, family_config.group_by, family_config.group_label,
-            item_detail_column=family_config.item_detail_column
+            item_detail_column=family_config.item_detail_column,
+            row_valign="MIDDLE" if family_config.center_rows else "TOP"
         ))
         elements.extend(build_conference_summary(total_planned, styles, CONFERENCE_COL_WIDTHS))
         elements.append(PageBreak())
 
     current_date = datetime.now().strftime("%Y-%m-%d")
     output_pdf_path = output_dir / f"{family_config.output_prefix} - OP {op_number} - {current_date}.pdf"
-    pdf = SimpleDocTemplate(str(output_pdf_path), pagesize=A4, leftMargin=15*mm, rightMargin=15*mm, topMargin=15*mm, bottomMargin=15*mm)
+    pagesize = landscape(A4) if family_config.landscape else A4
+    pdf = SimpleDocTemplate(str(output_pdf_path), pagesize=pagesize, leftMargin=15*mm, rightMargin=15*mm, topMargin=15*mm, bottomMargin=15*mm)
     pdf.build(elements)
     return output_pdf_path
 
@@ -504,21 +548,28 @@ def generate_pdf(client_name, order, items_df, total_planned, output_dir, family
     styles = build_styles()
     elements = []
 
+    header_widths = LANDSCAPE_HEADER_COL_WIDTHS if family_config.landscape else HEADER_COL_WIDTHS
+    conference_widths = LANDSCAPE_CONFERENCE_COL_WIDTHS if family_config.landscape else CONFERENCE_COL_WIDTHS
+    content_width = 750 if family_config.landscape else 450
+    min_cols = 4 if family_config.landscape else 3
+
     for copy_key, copy_name in family_config.copies.items():
-        elements.append(build_op_header(client_name, order, copy_name, styles["header"], HEADER_COL_WIDTHS))
+        elements.append(build_op_header(client_name, order, copy_name, styles["header"], header_widths))
         operations = family_config.operations.get(copy_key)
         if operations:
-            elements.extend(build_operations_table(operations, styles))
+            elements.extend(build_operations_table(operations, styles, total_width=content_width, min_cols=min_cols))
         elements.extend(build_items_tables(
             items_df, styles, family_config.table_col_widths,
             family_config.columns, family_config.group_by, family_config.group_label,
-            item_detail_column=family_config.item_detail_column
+            item_detail_column=family_config.item_detail_column,
+            row_valign="MIDDLE" if family_config.center_rows else "TOP"
         ))
-        elements.extend(build_conference_summary(total_planned, styles, CONFERENCE_COL_WIDTHS))
+        elements.extend(build_conference_summary(total_planned, styles, conference_widths))
         elements.append(PageBreak())
 
     safe_client_name = clean_client_name(client_name or "Unknown")
     output_pdf_path = output_dir / f"{family_config.output_prefix} - {order} - {safe_client_name}.pdf"
-    pdf = SimpleDocTemplate(str(output_pdf_path), pagesize=A4, leftMargin=15*mm, rightMargin=15*mm, topMargin=15*mm, bottomMargin=15*mm)
+    pagesize = landscape(A4) if family_config.landscape else A4
+    pdf = SimpleDocTemplate(str(output_pdf_path), pagesize=pagesize, leftMargin=15*mm, rightMargin=15*mm, topMargin=15*mm, bottomMargin=15*mm)
     pdf.build(elements)
     return output_pdf_path
