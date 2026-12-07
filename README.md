@@ -75,7 +75,6 @@ executable, with the reference database in `Base de dados/` beside it.
 | `extractor_ops.py` | Entrypoint: finds PDFs, extracts them once, runs every registered family |
 | `op_families.py` | Family registry (`FamilyConfig`) and per-family processing |
 | `op_common.py` | PDF text extraction (regex) and family-agnostic report building (reportlab) |
-| `criar_base_de_usinados.ipynb` | Builds/refreshes the reference CSVs from the ERP product export (not included) |
 | `extractor_ops.spec` | PyInstaller build (`pyinstaller extractor_ops.spec` → `dist/extractor_ops/`) |
 | `exemplo/` | Fictitious demo data; `gerar_pdfs_exemplo.py` regenerates its input PDFs, `gerar_imagens_readme.py` the screenshots in `docs/` |
 
