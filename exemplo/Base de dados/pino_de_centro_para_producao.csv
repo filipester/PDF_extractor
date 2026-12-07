@@ -1,0 +1,5 @@
+﻿codigo,descricao,tipo_rosca_cabeca,diametro_rosca_mm,bitola_bruta_mm,grade,diametro_cabeca_mm,altura_cabeca_mm,comprimento_bruto_mm,diametro_corpo_mm,comprimento_rosca_mm,observacao,status
+02059001,"PINO DE CENTRO 9/16"" X 6"" CB","9/16"" CB",14.23,22.0,1045 TREFILADO,21.0,11.0,163.0,,60.0,dado fictício de exemplo,confirmado
+02059002,"PINO DE CENTRO 9/16"" X 8"" CB","9/16"" CB",14.23,22.0,1045 TREFILADO,21.0,11.0,214.0,,70.0,dado fictício de exemplo,confirmado
+02359001,"PINO DE CENTRO M12 X 7"" CB CL.8.8","M 12 CB",11.95,19.0,1045 TREFILADO,18.0,10.0,188.0,,65.0,dado fictício de exemplo,confirmado
+02359002,"PINO DE CENTRO M12 X 9"" CB CL.8.8","M 12 CB",11.95,19.0,1045 TREFILADO,18.0,10.0,,,,"dado fictício — comprimento bruto ainda não confirmado",pendente

@@ -1,14 +1,35 @@
-PDFs/
+# Ambiente / build
+.venv/
+__pycache__/
 build/
 dist/
-OPs de Grampos/
-Romaneios/
-*.pdf
-*.log
-*.xlsx
 *.exe
 *.spec
-*.zip
-*.rs
+!extractor_ops.spec
+
+# Dados reais da fábrica — nunca versionar (pedidos, romaneios, OPs geradas,
+# base de medidas, export do ERP)
+PDFs/
+Romaneios/
+OPs de */
+Base de dados/
+PRODUTOS.TXT
+*.pdf
 *.csv
-Base de dados/*.txt
+*.xlsx
+*.log
+*.zip
+
+# Material local que não faz parte do repositório público
+CLAUDE.md
+Obsoletos/
+regex_tests.py
+laya_referencia.md
+*.rs
+
+# Demo com dados fictícios: entradas e base versionadas; saídas da execução não
+!exemplo/*.pdf
+!exemplo/Base de dados/
+!exemplo/Base de dados/*.csv
+exemplo/Base de dados/log_*.csv
+exemplo/Base de dados/*.txt

@@ -25,7 +25,12 @@ from op_families import FAMILY_CONFIGS
 
 
 def main():
-    if getattr(sys, 'frozen', False):
+    if len(sys.argv) > 1:
+        # Optional working folder (e.g. `python extractor_ops.py exemplo`) —
+        # PDFs, "Base de dados/" and the generated OPs all live there instead
+        # of next to the script. The shop-floor .exe is run without arguments.
+        script_dir = Path(sys.argv[1]).resolve()
+    elif getattr(sys, 'frozen', False):
         # Running as a bundled executable
         script_dir = Path(sys.executable).parent
     else:
