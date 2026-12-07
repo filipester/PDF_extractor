@@ -43,9 +43,22 @@ def main():
 
     all_keywords = [keyword for config in FAMILY_CONFIGS for keyword in config.match_keywords]
     extracted = []
+    unrecognized_by_order = {}
     for input_file in pdf_files:
-        client_name, order, data = extract_data(input_file, all_keywords)
+        client_name, order, data, unrecognized = extract_data(input_file, all_keywords)
         extracted.append((input_file.name, client_name, order, data))
+        for line in unrecognized:
+            print(f"[AVISO] {input_file.name}: linha com cara de item não reconhecida (item NÃO incluído): {line}")
+        unrecognized_by_order.setdefault(order, []).extend(unrecognized)
+
+    def unrecognized_warnings(config, order):
+        # Shown on the OP of every family whose keyword appears in the line —
+        # a line we couldn't parse can't be routed more precisely than that.
+        return [
+            f"Pedido {order}: linha não reconhecida no PDF, item não incluído — confira à mão: {line}"
+            for line in unrecognized_by_order.get(order, [])
+            if any(keyword in line for keyword in config.match_keywords)
+        ]
 
     # A "romaneio" and an "order estimate" PDF for the same Pedido are just two
     # views of the same order — if both end up in the folder, processing both
@@ -75,6 +88,7 @@ def main():
             for _, client_name, order, data in extracted:
                 items_df, _, warnings = config.process_fn(data, reference_path)
                 all_warnings.extend(warnings)
+                all_warnings.extend(unrecognized_warnings(config, order))
                 if items_df is None:
                     continue
                 rows.append(items_df.assign(Pedido=order, Cliente=client_name))
@@ -131,6 +145,7 @@ def main():
         else:
             for _, client_name, order, data in extracted:
                 items_df, total_planned, warnings = config.process_fn(data, reference_path)
+                warnings = warnings + unrecognized_warnings(config, order)
 
                 if items_df is None:
                     print(f"[INFO] Pedido {order} não tem {config.label}. Pulando.")

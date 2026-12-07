@@ -37,14 +37,57 @@ def clean_client_name(name):
     return name
 
 
+_QTY = r'(\d{1,3}(?:,\d{1,4})?)'
+_MONEY_OR_WEIGHT = r'\d[\d.]*,\d+'
+# Any line shaped like an item row in either layout: "<item> <8-digit code> ..."
+# (order estimate) or "<pedido> <seq> <8-digit code> ..." (packing list).
+_ITEM_LIKE_RE = re.compile(r'^\d+\s+(?:\d+\s+)?\d{8}\s')
+
+
+def _item_regexes(family_keywords):
+    """Line-item regexes, in the order they're tried.
+
+    Order-estimate rows end in four numeric columns (Quantidade, Pr.Unitário,
+    Peso em Kg, Vlr. Total), and the primary regex anchors on those instead of
+    on the unit column: pdfplumber sometimes interleaves the unit ("PC") into
+    the end of a long description ("CEMENTAPDCO", "SUSPPCENSYS",
+    "CEMENTADOPC"), and some items use "UN" instead of "PC" — both used to make
+    the row silently disappear. The description may therefore carry those
+    stray letters; the product code and quantity are unaffected. The original
+    "... PC <qty>" regex stays as a fallback for rows without the trailing
+    columns.
+    """
+    keyword_alt = "|".join(re.escape(k) for k in family_keywords)
+    packing_list = re.compile(rf'^\d+\s+\d+\s+(\d+)\s+(.*?)\s+{_QTY}$')
+    order_estimate = re.compile(
+        rf'^\d+\s+(\d+)\s+((?:{keyword_alt}).*?)(?:\s+(?:PC|UN))?\s+{_QTY}'
+        rf'\s+{_MONEY_OR_WEIGHT}\s+{_MONEY_OR_WEIGHT}\s+{_MONEY_OR_WEIGHT}\s*$'
+    )
+    order_estimate_legacy = re.compile(rf'^\d+\s+(\d+)\s+((?:{keyword_alt}).*?)\s+PC\s+{_QTY}(?:\s+.*)?$')
+    return [packing_list, order_estimate, order_estimate_legacy]
+
+
+def _match_item(line, regexes):
+    for regex in regexes:
+        if match := regex.search(line):
+            return match
+    return None
+
+
 def extract_data(pdf_path, family_keywords):
+    """Returns (client_name, order, data, unrecognized).
+
+    `unrecognized` lists lines that look like an item row and mention a
+    family keyword but matched no item regex — reported instead of silently
+    dropped, since they're most likely a new layout/garbling variant.
+    """
     client_name = None
     order = None
     order_values = set()
     data = []
-    packing_list_regex = r'^\d+\s+\d+\s+(\d+)\s+(.*?)\s+(\d{1,3}(?:,\d{1,4})?)$'
-    keyword_alt = "|".join(re.escape(k) for k in family_keywords)
-    order_estimate_regex = rf'^\d+\s+(\d+)\s+((?:{keyword_alt}).*?)\s+PC\s+(\d{{1,3}}(?:,\d{{1,4}})?)(?:\s+.*)?$'
+    unrecognized = []
+    regexes = _item_regexes(family_keywords)
+    keyword_re = re.compile("|".join(re.escape(k) for k in family_keywords))
 
     with pdfplumber.open(pdf_path) as pdf:
         all_text = ""
@@ -63,9 +106,7 @@ def extract_data(pdf_path, family_keywords):
             client_name = match.group(1).strip()
         if match := re.search(r'(?i)pedido\s*nº:\s*(\d+)\s*data:', line, re.IGNORECASE):
             order = match.group(1)
-        elif match := re.search(packing_list_regex, line):
-            order_values.add(line.split()[0])
-        elif match := re.search(order_estimate_regex, line):
+        elif _match_item(line, regexes):
             order_values.add(line.split()[0])
 
     if not order:
@@ -73,18 +114,15 @@ def extract_data(pdf_path, family_keywords):
 
     for page_num, page_lines in lines_by_page:
         for line in page_lines:
-            if match := re.search(packing_list_regex, line):
+            if match := _match_item(line, regexes):
                 product = match.group(1)
                 description = match.group(2).strip()
                 quantity = match.group(3).replace(',', '.')
                 data.append([product, description, float(quantity)])
-            elif match := re.search(order_estimate_regex, line):
-                product = match.group(1)
-                description = match.group(2).strip()
-                quantity = match.group(3).replace(',', '.')
-                data.append([product, description, float(quantity)])
+            elif _ITEM_LIKE_RE.match(line) and keyword_re.search(line):
+                unrecognized.append(line.strip())
 
-    return client_name, order, data
+    return client_name, order, data, unrecognized
 
 
 def draw_checkbox(size=8):
@@ -450,16 +488,27 @@ def build_consolidated_op_header(orders: list, op_number, copy_name: str, header
     return header_table
 
 
-def consolidate_items(items_with_source, qty_column="Qtd."):
+def consolidate_items(items_with_source, qty_column="Qtd.", description_column="Descrição"):
     """Sums qty_column across pedidos for otherwise-identical item rows.
 
     items_with_source must already carry the extra "Pedido"/"Cliente" columns
-    (see extractor_ops.py's consolidated flow); every other column is treated
-    as part of the item's identity and used as the group-by key.
+    (see extractor_ops.py's consolidated flow); every other column except
+    description_column is treated as part of the item's identity and used as
+    the group-by key. The description is left out of the key because the same
+    product code can arrive with slightly different text from different PDFs
+    (e.g. stray unit letters pdfplumber interleaves into a long description —
+    see _item_regexes), which would otherwise split one item into two rows.
+    The shortest variant is shown, since that interleaving only adds letters.
     """
-    id_columns = [c for c in items_with_source.columns if c not in (qty_column, "Pedido", "Cliente")]
-    consolidated = items_with_source.groupby(id_columns, as_index=False, dropna=False)[qty_column].sum()
-    return consolidated.sort_values(by="Corte", ascending=False)
+    columns = [c for c in items_with_source.columns if c not in ("Pedido", "Cliente")]
+    id_columns = [c for c in columns if c not in (qty_column, description_column)]
+    consolidated = items_with_source.groupby(id_columns, as_index=False, dropna=False).agg(
+        **{
+            qty_column: (qty_column, "sum"),
+            description_column: (description_column, lambda s: min(s, key=len)),
+        }
+    )
+    return consolidated[columns].sort_values(by="Corte", ascending=False)
 
 
 def generate_consolidated_pdf(orders, op_number, items_df, total_planned, output_dir, family_config, warnings=None):
