@@ -67,14 +67,46 @@ class FamilyConfig:
 
 
 # ---------------------------------------------------------------------------
+# Per-bitola lookup tables
+#
+# Small shop-floor tables keyed by Bitola (bar stock per u-bolt gauge, turning
+# diameters per pin gauge) live as CSVs under "Base de dados/" next to each
+# family's main reference file — same as every other dimension this pipeline
+# uses — rather than hardcoded here.
+# ---------------------------------------------------------------------------
+
+GRAMPO_MATERIALS_FILE = "materiais_grampo.csv"
+PINO_CENTRO_DIAMETERS_FILE = "diametros_pino_centro.csv"
+PINO_BALANCA_DIAMETER_FILE = "diametro_corpo_pino_balanca.csv"
+
+
+def _read_bitola_table(path, warnings, what):
+    """Reads one per-bitola lookup CSV (every column as text, Bitola stripped).
+    A missing file doesn't stop the run: returns None and records a console +
+    OP warning, so the OP is still generated with `what` left blank.
+    """
+    if not path.exists():
+        message = f"Tabela {path.name} não encontrada — {what} em branco nesta OP."
+        print(f"[AVISO] {message}")
+        warnings.append(message)
+        return None
+    table = pd.read_csv(path, encoding="utf-8-sig", dtype=str)
+    table["Bitola"] = table["Bitola"].str.strip()
+    return table
+
+
+# ---------------------------------------------------------------------------
 # GRAMPO (u-bolt) — moved verbatim from extractor_full_grampos_v3.2.py
 # ---------------------------------------------------------------------------
 
-_GRAMPO_MATERIALS = {
-    "M 30": "?", "M 27": "?", "M 24": "?", "7/8\"": "?", "M 22": "?",
-    "M 20": "?", "3/4\"": "?", "M 18": "?", "5/8\"": "?", "5/8\" UNC": "?", "9/16\"": "?",
-    "1/2\"": "?"
-}
+
+def _load_grampo_materials(path, warnings):
+    """Bitola -> bar stock diameter shown in the OP's MAT. column (kept as text,
+    decimal comma included, exactly as the shop floor reads it)."""
+    table = _read_bitola_table(path, warnings, "coluna MAT.")
+    if table is None:
+        return {}
+    return dict(zip(table["Bitola"], table["Material"].str.strip()))
 
 
 def _parse_grampo_description(desc):
@@ -227,7 +259,8 @@ def process_grampo(data, reference_path):
     if ubolts.empty:
         return None, None, warnings
 
-    ubolts["Mat."] = ubolts["Bitola"].map(_GRAMPO_MATERIALS)
+    materials = _load_grampo_materials(reference_path.parent / GRAMPO_MATERIALS_FILE, warnings)
+    ubolts["Mat."] = ubolts["Bitola"].map(materials).fillna("")
     ubolts["Corte"] = ubolts["Corte"].astype(int)
 
     output_columns = ["Produto", "Mat.", "Descrição", "Qtd.", "Corte", "Bitola", "Abertura", "Mod."]
@@ -286,8 +319,9 @@ def _mm_format(v):
     return "" if pd.isna(v) else f"{v:.2f}".replace(".", ",")
 
 
-# Diâmetro Corpo/Rosca tolerance windows, confirmed by hand per Bitola (not
-# per code — every code sharing a Bitola shares these). NOTE: the CSV's own
+# Diâmetro Corpo/Rosca tolerance windows (diametros_pino_centro.csv), confirmed
+# by hand per Bitola (not per code — every code sharing a Bitola shares these).
+# NOTE: pino_de_centro_para_producao.csv's own
 # "diametro_rosca_mm" column is actually the nominal Corpo diameter (its
 # values match this table's Corpo midpoints almost exactly), not a real
 # thread-turning diameter — don't reuse it for "Diâmetro Rosca".
@@ -299,22 +333,24 @@ def _mm_format(v):
 # is deliberately below the finished major diameter — this isn't a
 # measurement of the finished thread, it's the target turning diameter
 # *before* rolling.
-#
-_PINO_CENTRO_CORPO_ROSCA = {
-    "9/16\"": {"corpo": (0, 0), "rosca": (0, 0)},
-    "7/16\"": {"corpo": (0, 0), "rosca": (0, 0)},
-    "M 12": {"corpo": (0, 0), "rosca": (0, 0)},
-    "1/2\"": {"corpo": (0, 0), "rosca": (0, 0)},
-    "M 10": {"corpo": (0, 0), "rosca": (0, 0)},
-    "M 14": {"corpo": (0, 0), "rosca": (0, 0)},
-    "5/8\"": {"corpo": (0, 0), "rosca": (0, 0)},
-    "3/8\"": {"corpo": (0, 0), "rosca": (0, 0)},
-    "M 18": {"corpo": (0, 0), "rosca": (0, 0)},
-}
 
 
-def _corpo_rosca_range(bitola, key):
-    spec = _PINO_CENTRO_CORPO_ROSCA.get(bitola)
+def _load_pino_centro_diameters(path, warnings):
+    """Bitola -> {"corpo": (min, max), "rosca": (min, max)} in mm."""
+    table = _read_bitola_table(path, warnings, "colunas DIÂM. CORPO/DIÂM. ROSCA")
+    if table is None:
+        return {}
+    return {
+        r["Bitola"]: {
+            "corpo": (float(r["Corpo Mín"]), float(r["Corpo Máx"])),
+            "rosca": (float(r["Rosca Mín"]), float(r["Rosca Máx"])),
+        }
+        for _, r in table.iterrows()
+    }
+
+
+def _corpo_rosca_range(diameters, bitola, key):
+    spec = diameters.get(bitola)
     if not spec:
         return ""
     low, high = spec[key]
@@ -368,8 +404,9 @@ def process_pino_centro(data, reference_path):
         return None, None, warnings
 
     pinos["Corte"] = pinos["Corte"].round().astype(int)
-    pinos["Diâmetro Corpo"] = pinos["Bitola"].apply(lambda b: _corpo_rosca_range(b, "corpo"))
-    pinos["Diâmetro Rosca"] = pinos["Bitola"].apply(lambda b: _corpo_rosca_range(b, "rosca"))
+    diameters = _load_pino_centro_diameters(reference_path.parent / PINO_CENTRO_DIAMETERS_FILE, warnings)
+    pinos["Diâmetro Corpo"] = pinos["Bitola"].apply(lambda b: _corpo_rosca_range(diameters, b, "corpo"))
+    pinos["Diâmetro Rosca"] = pinos["Bitola"].apply(lambda b: _corpo_rosca_range(diameters, b, "rosca"))
 
     output_columns = [
         "Produto", "Descrição", "Qtd.", "Corte", "Bitola", "Cabeça",
@@ -424,9 +461,37 @@ PINO_CENTRO_CONFIG = FamilyConfig(
 # description. Pino Balança descriptions are too inconsistent (brand tokens,
 # optional units, "(2 CAVA)"/"CEMENTADO" suffixes in varying positions) to
 # regex-parse reliably at runtime. Dimensions and cut length instead come from
-# Base de dados/cortes_pino_balanca.xlsx, keyed on the product code ("Produto"),
+# Base de dados/cortes_pino_balanca.csv, keyed on the product code ("Produto"),
 # which is already extracted reliably by op_common.extract_data.
 # ---------------------------------------------------------------------------
+
+
+def _bitola_format(v):
+    if pd.isna(v):
+        return ""
+    s = f"{v:.1f}".rstrip("0").rstrip(".")
+    return s.replace(".", ",")
+
+
+def _diametro_corpo_format(v):
+    return "PENDENTE" if pd.isna(v) else f"{v:.1f}".replace(".", ",")
+
+
+# "Bitola" is just whatever number the ERP's own description text uses (e.g. "50 MM") —
+# it is NOT the real turned diameter. The real one comes from
+# diametro_corpo_pino_balanca.csv, confirmed by hand per bitola — deliberately NOT a
+# fixed offset formula (e.g. "nominal - 0.2mm"): some bitolas carry a machining
+# allowance and some don't, so a new bitola must be confirmed individually rather
+# than assumed to follow the others.
+def _load_pino_balanca_diameters(path, warnings):
+    """Nominal Bitola (float, 1 decimal) -> real turned body diameter in mm."""
+    table = _read_bitola_table(path, warnings, "coluna DIÂM. CORPO")
+    if table is None:
+        return {}
+    return {
+        round(float(b), 1): float(d)
+        for b, d in zip(table["Bitola"], table["Diâmetro Corpo"])
+    }
 
 
 def process_pino_balanca(data, excel_path):
@@ -459,7 +524,16 @@ def process_pino_balanca(data, excel_path):
     if pinos.empty:
         return None, None, warnings
 
-    output_columns = ["Produto", "Descrição", "Qtd.", "Corte", "Bitola", "Comprimento", "Processos"]
+    diameters = _load_pino_balanca_diameters(excel_path.parent / PINO_BALANCA_DIAMETER_FILE, warnings)
+    pinos["Diâmetro Corpo"] = pinos["Bitola"].round(1).map(diameters)
+    sem_diametro = pinos.loc[pinos["Diâmetro Corpo"].isna(), "Bitola"].unique()
+    if len(sem_diametro):
+        bitolas_str = ", ".join(_bitola_format(b) for b in sem_diametro)
+        print(f"[AVISO] Bitolas de Pino Balança sem diâmetro real de corpo confirmado: {bitolas_str} mm")
+        for b in sem_diametro:
+            warnings.append(f"Bitola {_bitola_format(b)} mm sem diâmetro real de corpo confirmado — confira antes de tornear.")
+
+    output_columns = ["Produto", "Descrição", "Qtd.", "Corte", "Diâmetro Corpo", "Bitola", "Comprimento", "Processos"]
     pinos = pinos[output_columns]
     pinos = pinos.assign(Produzido="")
     pinos = pinos.sort_values(by="Corte", ascending=False)
@@ -472,9 +546,9 @@ def process_pino_balanca(data, excel_path):
 # uniform across an order — they depend on per-code features (2 CAVA needs
 # fresamento de rasgo, C/MANCAL needs solda, CEMENTADO needs cementação, etc).
 # So there's no shared top-of-page checklist here: each item's process list
-# comes from the "Processos" column in cortes_pino_balanca.xlsx (a first-draft
+# comes from the "Processos" column in cortes_pino_balanca.csv (a first-draft
 # guess based on description keywords, flagged "(REVISAR)" where unclear —
-# confirm/correct by hand in the spreadsheet) and is rendered per-row via
+# confirm/correct by hand in the CSV) and is rendered per-row via
 # item_detail_column instead.
 PINO_BALANCA_CONFIG = FamilyConfig(
     key="pino_balanca",
@@ -487,11 +561,12 @@ PINO_BALANCA_CONFIG = FamilyConfig(
         ("DESCRIÇÃO", "Descrição", "cell", None),
         ("QTD.", "Qtd.", "center", None),
         ("CORTE", "Corte", "center", None),
+        ("DIÂM. CORPO", "Diâmetro Corpo", "center", _diametro_corpo_format),
         ("PRODUZ.", "Produzido", "center", None),
     ],
     group_by=["Bitola"],
-    group_label=lambda k: f"Ø {k[0]} MM",
-    table_col_widths=[55, 245, 45, 55, 50],
+    group_label=lambda k: f"PINO BALANÇA {_bitola_format(k[0])} MM (NOMINAL)",
+    table_col_widths=[50, 220, 40, 45, 45, 50],
     operations={},
     copies={
         "producao": "PRODUÇÃO",
